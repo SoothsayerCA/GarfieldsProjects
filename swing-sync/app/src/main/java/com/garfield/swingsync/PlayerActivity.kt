@@ -1,0 +1,76 @@
+package com.garfield.swingsync
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewClientCompat
+import java.io.File
+import java.util.Locale
+
+/**
+ * Side-by-side synced playback. Reuses the Swing Sync web player (assets/player.html)
+ * inside a WebView. The two clips are served from the app's private storage, and the
+ * starting alignment comes from the phones' synced clocks (meta.json).
+ */
+class PlayerActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_SESSION = "session"
+    }
+
+    private lateinit var web: WebView
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val name = intent.getStringExtra(EXTRA_SESSION) ?: run { finish(); return }
+        val dir = File(Sessions.root(this), name)
+        val meta = Sessions.readMeta(dir)
+
+        val loader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/sessions/", WebViewAssetLoader.InternalStoragePathHandler(this, Sessions.root(this)))
+            .build()
+
+        web = WebView(this)
+        web.setBackgroundColor(Color.BLACK)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.mediaPlaybackRequiresUserGesture = false
+        web.settings.allowFileAccess = false
+        web.webViewClient = object : WebViewClientCompat() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                loader.shouldInterceptRequest(request.url)
+        }
+
+        val hasA = File(dir, "a.mp4").exists()
+        val hasB = File(dir, "b.mp4").exists()
+        val q = StringBuilder("app=1")
+        if (hasA) q.append("&a=").append(Uri.encode("/sessions/$name/a.mp4"))
+        if (hasB) q.append("&b=").append(Uri.encode("/sessions/$name/b.mp4"))
+
+        // Line the clips up using the clock-synced start times.
+        // A moment that happened at main-clock time T is at (T - aStart) in clip A and (T - bStart) in clip B.
+        if (hasA && hasB && meta.has("aStart") && meta.has("bStart")) {
+            val d = (meta.getLong("bStart") - meta.getLong("aStart")) / 1e9
+            val ia = maxOf(0.0, d)
+            val ib = ia - d
+            q.append("&ia=").append(String.format(Locale.US, "%.4f", ia))
+            q.append("&ib=").append(String.format(Locale.US, "%.4f", ib))
+        }
+
+        setContentView(web)
+        web.loadUrl("https://appassets.androidplatform.net/assets/player.html?$q")
+    }
+
+    override fun onDestroy() {
+        if (::web.isInitialized) web.destroy()
+        super.onDestroy()
+    }
+}

@@ -1,0 +1,552 @@
+package com.garfield.swingsync
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Range
+import android.view.Gravity
+import android.view.OrientationEventListener
+import android.view.Surface
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import com.google.android.gms.nearby.Nearby
+import com.google.android.gms.nearby.connection.AdvertisingOptions
+import com.google.android.gms.nearby.connection.ConnectionInfo
+import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.ConnectionsClient
+import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
+import com.google.android.gms.nearby.connection.DiscoveryOptions
+import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
+import com.google.android.gms.nearby.connection.Payload
+import com.google.android.gms.nearby.connection.PayloadCallback
+import com.google.android.gms.nearby.connection.PayloadTransferUpdate
+import com.google.android.gms.nearby.connection.Strategy
+import java.io.File
+
+/**
+ * Camera screen for both phones.
+ *
+ * MAIN phone (face-on): finds the second phone, syncs clocks, and controls Record/Stop.
+ * SECOND phone (down-the-line): waits to be found, records when told, then sends its clip back.
+ *
+ * Messages between phones are short text: PING, PONG, REC, STOP, META.
+ * Clock sync: offsetNs = secondClock - mainClock, measured from the fastest PING/PONG round trip.
+ */
+class CaptureActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_ROLE = "role"
+        const val MAIN = "main"
+        const val SECOND = "second"
+        private const val SERVICE_ID = "com.garfield.swingsync.v1"
+        private val STRATEGY: Strategy = Strategy.P2P_POINT_TO_POINT
+        private const val START_DELAY_NS = 900_000_000L
+    }
+
+    private data class Meta(val session: String, val startNs: Long, val fps: Int)
+
+    private lateinit var role: String
+    private val isMain get() = role == MAIN
+
+    private lateinit var previewView: PreviewView
+    private lateinit var status: TextView
+    private lateinit var devices: LinearLayout
+    private var recBtn: Button? = null
+    private var watchBtn: Button? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val conn: ConnectionsClient by lazy { Nearby.getConnectionsClient(this) }
+
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+    private var fps = 30
+    private var orientationListener: OrientationEventListener? = null
+
+    private var peerId: String? = null
+    private var peerName = ""
+    private val found = LinkedHashMap<String, String>()
+
+    private var offsetNs = 0L
+    private var bestRttNs = Long.MAX_VALUE
+    private var pongs = 0
+
+    private var session: String? = null
+    private var localStartNs = 0L
+    private var isRecording = false
+    private var pendingStart: Runnable? = null
+
+    private val incomingFiles = HashMap<Long, Payload>()
+    private val incomingMeta = HashMap<Long, Meta>()
+    private val doneIds = HashSet<Long>()
+    private var outgoingId: Long? = null
+
+    // ---------- setup ----------
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        role = intent.getStringExtra(EXTRA_ROLE) ?: MAIN
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        buildUi()
+        startCamera()
+        startNearby()
+        orientationListener = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN || isRecording) return
+                val r = when (o) {
+                    in 45..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..314 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                videoCapture?.targetRotation = r
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        orientationListener?.enable()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        orientationListener?.disable()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        try { recording?.stop() } catch (_: Exception) {}
+        try {
+            conn.stopDiscovery()
+            conn.stopAdvertising()
+            conn.stopAllEndpoints()
+        } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
+    private fun buildUi() {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        previewView = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
+        root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
+
+        val badge = Ui.text(
+            this,
+            if (isMain) "MAIN · FACE-ON" else "SECOND · DOWN-THE-LINE",
+            13f, Color.WHITE, bold = true
+        ).apply {
+            val p = Ui.dp(this@CaptureActivity, 8)
+            setPadding(p, p / 2, p, p / 2)
+            setBackgroundColor(Ui.PANEL)
+        }
+        root.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            val m = Ui.dp(this@CaptureActivity, 12)
+            setMargins(m, m * 3, m, m)
+        })
+
+        val panel = Ui.column(this, 14).apply { setBackgroundColor(Ui.PANEL) }
+        status = Ui.text(this, "Starting camera…", 16f, Color.WHITE)
+        panel.addView(status)
+        devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(devices, Ui.gap(this, 4))
+        if (isMain) {
+            val rb = Ui.button(this, "Record", Ui.RED) { onRecordTapped() }
+            panel.addView(rb, Ui.gap(this, 10))
+            recBtn = rb
+            val wb = Ui.button(this, "Watch this swing", Ui.GREEN) { openPlayer() }
+            wb.visibility = View.GONE
+            panel.addView(wb, Ui.gap(this, 8))
+            watchBtn = wb
+        }
+        root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        setContentView(root)
+    }
+
+    private fun setStatus(s: String) { status.text = s }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    // ---------- camera ----------
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            val provider = try { future.get() } catch (e: Exception) {
+                setStatus("Couldn't open the camera: ${e.message}")
+                return@addListener
+            }
+            val preview = Preview.Builder().build()
+            preview.setSurfaceProvider(previewView.surfaceProvider)
+            val selector = CameraSelector.DEFAULT_BACK_CAMERA
+
+            val can60 = try {
+                val info = selector.filter(provider.availableCameraInfos).firstOrNull()
+                info?.supportedFrameRateRanges?.any { it.lower == 60 && it.upper == 60 } ?: false
+            } catch (e: Exception) { false }
+
+            fun bind(target60: Boolean): Boolean = try {
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(
+                        QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+                    )
+                    .build()
+                val builder = VideoCapture.Builder(recorder)
+                if (target60) builder.setTargetFrameRate(Range(60, 60))
+                val vc = builder.build()
+                provider.unbindAll()
+                provider.bindToLifecycle(this, selector, preview, vc)
+                videoCapture = vc
+                fps = if (target60) 60 else 30
+                true
+            } catch (e: Exception) { false }
+
+            val ok = (can60 && bind(true)) || bind(false)
+            if (!ok) setStatus("Couldn't open the camera. Close other camera apps and try again.")
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun scheduleStart(atNs: Long, name: String, fileName: String) {
+        pendingStart?.let { handler.removeCallbacks(it) }
+        val r = Runnable { pendingStart = null; startRecording(name, fileName) }
+        pendingStart = r
+        val delayMs = ((atNs - SystemClock.elapsedRealtimeNanos()) / 1_000_000L).coerceAtLeast(0L)
+        handler.postDelayed(r, delayMs)
+        setStatus("Get ready…")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRecording(name: String, fileName: String) {
+        val vc = videoCapture ?: run { setStatus("The camera isn't ready yet."); return }
+        val file = File(Sessions.dir(this, name), fileName)
+        val opts = FileOutputOptions.Builder(file).build()
+        var pending = vc.output.prepareRecording(this, opts)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) pending = pending.withAudioEnabled()
+        isRecording = true
+        recording = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev, name, file) }
+    }
+
+    private fun onRecordEvent(ev: VideoRecordEvent, name: String, file: File) {
+        when (ev) {
+            is VideoRecordEvent.Start -> {
+                localStartNs = SystemClock.elapsedRealtimeNanos()
+                setStatus("● Recording at $fps fps")
+                if (isMain) Sessions.writeMeta(Sessions.dir(this, name)) {
+                    it.put("aStart", localStartNs)
+                    it.put("fpsA", fps)
+                }
+            }
+            is VideoRecordEvent.Finalize -> {
+                isRecording = false
+                recording = null
+                if (!file.exists() || file.length() == 0L) {
+                    setStatus("Recording failed (error ${ev.error}). Try again.")
+                    return
+                }
+                if (isMain) clipsReady(name) else sendClip(name, file)
+            }
+            else -> {}
+        }
+    }
+
+    // ---------- main phone: record / stop / watch ----------
+
+    private fun onRecordTapped() {
+        if (isRecording || pendingStart != null) { stopTake(); return }
+        if (videoCapture == null) { toast("The camera isn't ready yet."); return }
+        if (peerId != null && pongs < 3) { toast("Still syncing clocks with the other phone. Try again in a second."); return }
+        val name = Sessions.newName()
+        session = name
+        watchBtn?.visibility = View.GONE
+        Sessions.writeMeta(Sessions.dir(this, name)) { it.put("expectB", peerId != null) }
+        val startAt = SystemClock.elapsedRealtimeNanos() + START_DELAY_NS
+        peerId?.let { send(it, "REC|${startAt + offsetNs}|$name") }
+        scheduleStart(startAt, name, "a.mp4")
+        recBtn?.text = "Stop"
+    }
+
+    private fun stopTake() {
+        pendingStart?.let { handler.removeCallbacks(it); pendingStart = null }
+        peerId?.let { send(it, "STOP") }
+        try { recording?.stop() } catch (_: Exception) {}
+        recBtn?.text = "Record"
+        if (!isRecording) setStatus("Cancelled.")
+    }
+
+    private fun clipsReady(name: String) {
+        if (!isMain) return
+        val dir = Sessions.dir(this, name)
+        val a = File(dir, "a.mp4").exists()
+        val b = File(dir, "b.mp4").exists()
+        val expectB = Sessions.readMeta(dir).optBoolean("expectB", false)
+        when {
+            a && b -> {
+                setStatus("Both angles saved ✓  Tap Watch, or Record the next swing.")
+                watchBtn?.visibility = View.VISIBLE
+            }
+            a && !expectB -> {
+                setStatus("Saved ✓  (only this phone was connected)")
+                watchBtn?.visibility = View.VISIBLE
+            }
+            a -> setStatus("Saved here. Waiting for the down-the-line clip…")
+        }
+    }
+
+    private fun openPlayer() {
+        val s = session ?: return
+        startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_SESSION, s))
+    }
+
+    // ---------- second phone: send clip back ----------
+
+    private fun sendClip(name: String, file: File) {
+        val id = peerId ?: run { setStatus("Saved on this phone. Not connected, so it wasn't sent."); return }
+        val payload = try { Payload.fromFile(file) } catch (e: Exception) {
+            setStatus("Couldn't read the clip to send it."); return
+        }
+        outgoingId = payload.id
+        send(id, "META|${payload.id}|$name|$localStartNs|$fps")
+        conn.sendPayload(id, payload)
+        setStatus("Sending clip to the main phone…")
+    }
+
+    // ---------- nearby connection ----------
+
+    private fun startNearby() {
+        found.clear()
+        renderDevices()
+        if (isMain) {
+            conn.startDiscovery(SERVICE_ID, discoveryCb, DiscoveryOptions.Builder().setStrategy(STRATEGY).build())
+                .addOnFailureListener {
+                    setStatus("Couldn't search for the other phone (${it.message}). Check that Bluetooth, Wi-Fi and Location are on.")
+                }
+            setStatus("Looking for the second phone…\nOpen Swing Sync on it and tap Second camera.")
+        } else {
+            conn.startAdvertising(Build.MODEL, SERVICE_ID, lifecycleCb, AdvertisingOptions.Builder().setStrategy(STRATEGY).build())
+                .addOnFailureListener {
+                    setStatus("Couldn't make this phone visible (${it.message}). Check that Bluetooth, Wi-Fi and Location are on.")
+                }
+            setStatus("Waiting for the main phone…\nOn it, tap \"Connect to ${Build.MODEL}\".")
+        }
+    }
+
+    private fun restartNearby() {
+        try { if (isMain) conn.stopDiscovery() else conn.stopAdvertising() } catch (_: Exception) {}
+        handler.postDelayed({ if (!isFinishing && peerId == null) startNearby() }, 800)
+    }
+
+    private val discoveryCb = object : EndpointDiscoveryCallback() {
+        override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
+            found[endpointId] = info.endpointName
+            renderDevices()
+        }
+        override fun onEndpointLost(endpointId: String) {
+            found.remove(endpointId)
+            renderDevices()
+        }
+    }
+
+    private fun renderDevices() {
+        devices.removeAllViews()
+        if (!isMain || peerId != null) return
+        for ((id, name) in found) {
+            devices.addView(Ui.button(this, "Connect to $name", Ui.GREEN) {
+                setStatus("Connecting to $name…")
+                conn.requestConnection(Build.MODEL, id, lifecycleCb)
+                    .addOnFailureListener { e -> setStatus("Couldn't connect (${e.message}). Tap the name again.") }
+            }, Ui.gap(this, 8))
+        }
+    }
+
+    private val lifecycleCb = object : ConnectionLifecycleCallback() {
+        override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            peerName = info.endpointName
+            if (isFinishing) return
+            AlertDialog.Builder(this@CaptureActivity)
+                .setTitle("Pair with ${info.endpointName}?")
+                .setMessage("Check that both phones show this code:\n\n${info.authenticationDigits}")
+                .setCancelable(false)
+                .setPositiveButton("Pair") { _, _ -> conn.acceptConnection(endpointId, payloadCb) }
+                .setNegativeButton("Cancel") { _, _ -> conn.rejectConnection(endpointId) }
+                .show()
+        }
+
+        override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+            if (result.status.isSuccess) {
+                peerId = endpointId
+                try { if (isMain) conn.stopDiscovery() else conn.stopAdvertising() } catch (_: Exception) {}
+                renderDevices()
+                if (isMain) startClockSync()
+                else setStatus("Paired with $peerName ✓\nThe main phone starts and stops recording. Keep this phone pointed down the line.")
+            } else {
+                setStatus("Pairing didn't go through. Trying again…")
+                restartNearby()
+            }
+        }
+
+        override fun onDisconnected(endpointId: String) {
+            if (peerId == endpointId) peerId = null
+            pongs = 0
+            bestRttNs = Long.MAX_VALUE
+            setStatus("Lost the connection to $peerName. Searching again…")
+            restartNearby()
+        }
+    }
+
+    private fun startClockSync() {
+        pongs = 0
+        bestRttNs = Long.MAX_VALUE
+        setStatus("Paired with $peerName. Syncing clocks…")
+        for (i in 0 until 15) {
+            handler.postDelayed({
+                peerId?.let { send(it, "PING|${SystemClock.elapsedRealtimeNanos()}") }
+            }, i * 120L)
+        }
+    }
+
+    private fun send(endpointId: String, msg: String) {
+        conn.sendPayload(endpointId, Payload.fromBytes(msg.toByteArray(Charsets.UTF_8)))
+    }
+
+    private val payloadCb = object : PayloadCallback() {
+        override fun onPayloadReceived(endpointId: String, payload: Payload) {
+            when (payload.type) {
+                Payload.Type.BYTES -> payload.asBytes()?.let { onMessage(String(it, Charsets.UTF_8)) }
+                Payload.Type.FILE -> incomingFiles[payload.id] = payload
+                else -> {}
+            }
+        }
+
+        override fun onPayloadTransferUpdate(endpointId: String, u: PayloadTransferUpdate) {
+            val id = u.payloadId
+            val pct = if (u.totalBytes > 0) (100 * u.bytesTransferred / u.totalBytes).toInt() else 0
+            if (isMain && incomingFiles.containsKey(id)) {
+                when (u.status) {
+                    PayloadTransferUpdate.Status.IN_PROGRESS -> setStatus("Receiving the down-the-line clip… $pct%")
+                    PayloadTransferUpdate.Status.SUCCESS -> { doneIds.add(id); finishIncoming(id) }
+                    PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> {
+                        incomingFiles.remove(id)
+                        setStatus("The clip transfer failed. It's still saved on the other phone.")
+                    }
+                }
+            } else if (!isMain && id == outgoingId) {
+                when (u.status) {
+                    PayloadTransferUpdate.Status.IN_PROGRESS -> setStatus("Sending clip to the main phone… $pct%")
+                    PayloadTransferUpdate.Status.SUCCESS -> setStatus("Sent to the main phone ✓\nReady for the next swing.")
+                    PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED ->
+                        setStatus("Sending failed. The clip is still saved on this phone.")
+                }
+            }
+        }
+    }
+
+    private fun onMessage(msg: String) {
+        val p = msg.split("|")
+        when (p.firstOrNull()) {
+            // second phone
+            "PING" -> if (!isMain) peerId?.let { send(it, "PONG|${p[1]}|${SystemClock.elapsedRealtimeNanos()}") }
+            "REC" -> if (!isMain && p.size >= 3) {
+                session = p[2]
+                scheduleStart(p[1].toLong(), p[2], "b.mp4")
+            }
+            "STOP" -> if (!isMain) {
+                pendingStart?.let { handler.removeCallbacks(it); pendingStart = null }
+                try { recording?.stop() } catch (_: Exception) {}
+            }
+            // main phone
+            "PONG" -> if (isMain && p.size >= 3) {
+                val t3 = SystemClock.elapsedRealtimeNanos()
+                val t1 = p[1].toLong()
+                val t2 = p[2].toLong()
+                val rtt = t3 - t1
+                if (rtt < bestRttNs) {
+                    bestRttNs = rtt
+                    offsetNs = t2 - (t1 + t3) / 2
+                }
+                pongs++
+                if (pongs >= 3 && !isRecording && pendingStart == null) {
+                    val ms = bestRttNs / 2_000_000.0
+                    setStatus("Paired with $peerName ✓  Clocks synced (±${"%.0f".format(ms)} ms).\nTap Record, swing, then tap Stop.")
+                }
+            }
+            "META" -> if (isMain && p.size >= 5) {
+                val id = p[1].toLong()
+                incomingMeta[id] = Meta(p[2], p[3].toLong(), p[4].toIntOrNull() ?: 30)
+                finishIncoming(id)
+            }
+        }
+    }
+
+    private fun finishIncoming(id: Long) {
+        val meta = incomingMeta[id] ?: return
+        val payload = incomingFiles[id] ?: return
+        if (id !in doneIds) return
+        incomingMeta.remove(id)
+        incomingFiles.remove(id)
+        doneIds.remove(id)
+        val dir = Sessions.dir(this, meta.session)
+        val offset = offsetNs
+        setStatus("Saving the down-the-line clip…")
+        Thread {
+            val ok = copyIncoming(payload, File(dir, "b.mp4"))
+            runOnUiThread {
+                if (ok) {
+                    Sessions.writeMeta(dir) {
+                        it.put("bStart", meta.startNs - offset)
+                        it.put("fpsB", meta.fps)
+                    }
+                    clipsReady(meta.session)
+                } else {
+                    setStatus("Couldn't save the down-the-line clip. It's still on the other phone.")
+                }
+            }
+        }.start()
+    }
+
+    private fun copyIncoming(p: Payload, dest: File): Boolean {
+        val pf = p.asFile() ?: return false
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val uri = pf.asUri() ?: return false
+                val input = contentResolver.openInputStream(uri) ?: return false
+                input.use { i -> dest.outputStream().use { o -> i.copyTo(o) } }
+                try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            } else {
+                @Suppress("DEPRECATION")
+                val f = pf.asJavaFile() ?: return false
+                f.copyTo(dest, overwrite = true)
+                f.delete()
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+}

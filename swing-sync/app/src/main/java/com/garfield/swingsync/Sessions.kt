@@ -1,0 +1,54 @@
+package com.garfield.swingsync
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * A "session" is one swing recorded from one or two angles.
+ * Files live in the app's private storage: files/sessions/<name>/a.mp4, b.mp4, meta.json
+ * a.mp4 = face-on (main phone), b.mp4 = down-the-line (second phone).
+ * Start times are in the main phone's clock (nanoseconds), so the player can line them up.
+ */
+object Sessions {
+    fun root(c: Context): File = File(c.filesDir, "sessions").apply { mkdirs() }
+
+    fun newName(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+    fun dir(c: Context, name: String): File = File(root(c), name).apply { mkdirs() }
+
+    fun list(c: Context): List<File> =
+        root(c).listFiles()
+            ?.filter { it.isDirectory && (File(it, "a.mp4").exists() || File(it, "b.mp4").exists()) }
+            ?.sortedByDescending { it.name }
+            ?: emptyList()
+
+    fun label(dir: File): String {
+        val date = try {
+            val d = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(dir.name)
+            SimpleDateFormat("EEE MMM d, h:mm a", Locale.getDefault()).format(d!!)
+        } catch (e: Exception) {
+            dir.name
+        }
+        val a = File(dir, "a.mp4").exists()
+        val b = File(dir, "b.mp4").exists()
+        val angles = when {
+            a && b -> "both angles"
+            a -> "face-on only"
+            else -> "down-the-line only"
+        }
+        return "$date  ·  $angles"
+    }
+
+    fun readMeta(dir: File): JSONObject =
+        try { JSONObject(File(dir, "meta.json").readText()) } catch (e: Exception) { JSONObject() }
+
+    fun writeMeta(dir: File, update: (JSONObject) -> Unit) {
+        val m = readMeta(dir)
+        update(m)
+        File(dir, "meta.json").writeText(m.toString())
+    }
+}

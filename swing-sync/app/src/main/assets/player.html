@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Swing Sync</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm range-side tool, plain words, big thumbs-first controls
+   IDEA: a coach's split-screen replay rig at the practice range
+   PICTURE: the two video stages themselves, black screens edge to edge
+   COLOUR and TYPE: fairway green + white, flag red for impact; Archivo headings, system body
+   LAYOUT: two stages up top, sync row, transport bar pinned to the bottom on phones */
+:root{color-scheme:light dark;--bg:light-dark(#f2f5ee,#0b140f);--ink:light-dark(#10231a,#e5eee7);--mut:light-dark(#4b5f54,#9fb3a7);--card:light-dark(#fff,#13211a);--line:light-dark(#cfd9cd,#26392d);--green:light-dark(#1b6a39,#3ea565);--flag:#e0352b;--on:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+h1,h2{font-family:Archivo,system-ui,sans-serif;line-height:1.05;margin:0;text-wrap:balance}
+button,.btn{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+button:focus-visible,label.btn:focus-within,input:focus-visible,select:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+button[aria-pressed=true],.primary{background:var(--green);color:var(--on);border-color:var(--green)}
+button:disabled{opacity:.4;cursor:default}
+select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 8px}
+.appmode .ch label,.appmode .help,.appmode .top p{display:none}
+.appmode .empty{pointer-events:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<div id="app">
+
+<style>
+.top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:14px max(3vw,12px) 8px}
+.top h1{font-size:clamp(26px,5vw,34px);font-weight:800;color:var(--green)}
+.top p{margin:0;color:var(--mut);font-size:15px}
+</style>
+<header class="top"><h1>Swing Sync</h1><p>Two angles, one swing, lined up at impact.</p></header>
+
+<style>
+.clips{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:0 max(2vw,8px)}
+.stacked .clips{grid-template-columns:minmax(0,1fr)}
+.clip{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.ch{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px}
+.ch h2{font-size:18px;font-weight:600}
+.ch .btn{min-height:36px;font-size:14px;padding:0 10px}
+.stage{position:relative;background:#000;height:min(62vh,560px)}
+.stacked .stage{height:min(40vh,420px)}
+.stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.drawing .stage canvas{pointer-events:auto;cursor:crosshair;touch-action:none}
+.empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#e9f3ec;font-size:17px;cursor:pointer;padding:16px;background:radial-gradient(circle at 50% 60%,#1f5a36,#0a1a10 70%)}
+.empty b{display:block;font-family:Archivo,system-ui,sans-serif;font-size:22px;margin-bottom:4px}
+.has .empty{display:none}
+.adj{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px}
+.adj button{min-height:40px;font-size:14px;padding:0 10px;flex:1 1 auto}
+.imp{font-size:14px;color:var(--mut);flex:1 1 100%;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.imp b{color:var(--flag);font-weight:600}
+.imp select{min-height:36px;font-size:14px;flex:none}
+@media(max-width:600px){.ch h2{font-size:16px}.adj button{font-size:13px;padding:0 6px}#app:not(.stacked) .imp{flex-direction:column;align-items:stretch}}
+</style>
+<div class="clips">
+ <section class="clip" id="sA-wrap">
+  <div class="ch"><h2>Face-on</h2><label class="btn" for="fA">Choose</label></div>
+  <div class="stage" id="sA"><video id="vA" playsinline muted preload="auto"></video><canvas id="cA"></canvas>
+   <label class="empty" for="fA"><span><b>+ Face-on clip</b>Tap to pick a video</span></label></div>
+  <div class="adj"><div class="imp"><span id="iA">No clip yet</span><select id="rA" aria-label="Face-on frame rate"><option value="auto">Auto fps</option><option>30</option><option>60</option><option>120</option><option>240</option></select></div>
+   <button data-k="A" data-n="-1">−1 frame</button><button data-k="A" data-n="1">+1 frame</button><button data-k="A" data-set>Set impact here</button></div>
+ </section>
+ <section class="clip" id="sB-wrap">
+  <div class="ch"><h2>Down-the-line</h2><label class="btn" for="fB">Choose</label></div>
+  <div class="stage" id="sB"><video id="vB" playsinline muted preload="auto"></video><canvas id="cB"></canvas>
+   <label class="empty" for="fB"><span><b>+ Down-the-line clip</b>Tap to pick a video</span></label></div>
+  <div class="adj"><div class="imp"><span id="iB">No clip yet</span><select id="rB" aria-label="Down-the-line frame rate"><option value="auto">Auto fps</option><option>30</option><option>60</option><option>120</option><option>240</option></select></div>
+   <button data-k="B" data-n="-1">−1 frame</button><button data-k="B" data-n="1">+1 frame</button><button data-k="B" data-set>Set impact here</button></div>
+ </section>
+</div>
+<input type="file" accept="video/*" id="fA" hidden><input type="file" accept="video/*" id="fB" hidden>
+
+<style>
+.sync{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px max(2vw,8px)}
+.sync .primary{font-weight:600}
+#msg{color:var(--mut);font-size:15px;flex:1 1 240px}
+</style>
+<div class="sync"><button id="auto" class="primary" disabled>Auto-sync by impact sound</button><span id="msg" role="status">Add both clips to start.</span></div>
+
+<style>
+.bar{position:sticky;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);padding:10px max(2vw,8px) 12px;display:grid;gap:8px;box-shadow:0 -6px 18px rgb(0 0 0/.08)}
+.scrub{display:flex;align-items:center;gap:10px}
+.scrub input{flex:1;accent-color:var(--green);height:32px}
+.scrub output{font-variant-numeric:tabular-nums;font-weight:600;min-width:7.5em;text-align:right;white-space:nowrap}
+.scrub output.at{color:var(--flag)}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.row.main button{flex:1 1 0}
+#play{font-weight:700;flex:2 1 0}
+.row .lab{font-size:14px;color:var(--mut);margin-right:2px;flex:none}
+.row.small button{min-height:40px;font-size:14px;padding:0 10px;flex:none}
+.row.tools{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.row.tools::-webkit-scrollbar{display:none}
+.sep{flex:none;width:1px;align-self:stretch;background:var(--line);margin:0 4px}
+</style>
+<div class="bar">
+ <div class="scrub"><input type="range" id="sc" min="0" max="1" step="0.001" value="0" aria-label="Position in swing" disabled><output id="tl">—</output></div>
+ <div class="row main"><button id="toImp" disabled>Impact</button><button id="back" disabled aria-label="Back one frame">◀ Frame</button><button id="play" class="primary" disabled>Play</button><button id="fwd" disabled aria-label="Forward one frame">Frame ▶</button></div>
+ <div class="row small tools"><span class="lab">Speed</span><button data-r="1" aria-pressed="false">1×</button><button data-r="0.5" aria-pressed="false">½×</button><button data-r="0.25" aria-pressed="true">¼×</button><button data-r="0.125" aria-pressed="false">⅛×</button><span class="sep"></span><button id="loop" aria-pressed="false">Loop swing</button><button id="draw" aria-pressed="false">Draw lines</button><button id="undo">Undo line</button><button id="clr">Clear lines</button><button id="lay" aria-pressed="false">Stack clips</button><button id="fs">Full screen</button></div>
+</div>
+
+<style>
+.help{padding:18px max(3vw,12px) 40px;max-width:760px}
+.help summary{font-family:Archivo,system-ui,sans-serif;font-size:20px;font-weight:600;cursor:pointer;min-height:44px;display:flex;align-items:center}
+.help ol{padding-left:1.3em;margin:8px 0}.help li{margin:6px 0}
+.help p{color:var(--mut);margin:8px 0}
+</style>
+<details class="help"><summary>How to record and sync</summary>
+<ol>
+<li>Mount one phone in front of you at chest height (face-on) and one behind you looking down your target line at hand height.</li>
+<li>Use the same camera mode on both phones: both normal video, or both slow motion at the same speed.</li>
+<li>Record each swing on both phones. Keep sound on: the club hitting the ball is what auto-sync listens for.</li>
+<li>Send one clip to the other phone with Quick Share (Share → Quick Share), or just open this page on each phone's clips from Google Photos.</li>
+<li>Tap each black screen above to pick the two clips, then tap <b>Auto-sync by impact sound</b>.</li>
+<li>Check the impact frame on each clip. If one is off, use −1/+1 frame on that clip, then tap <b>Set impact here</b>.</li>
+<li>Play at ¼× or ⅛×, step frame by frame, or turn on <b>Loop swing</b> to repeat the 1.5 seconds before impact through just after it.</li>
+</ol>
+<p>Videos stay on your phone; nothing is uploaded. If a clip has no sound, step to the frame where club meets ball and tap Set impact here.</p>
+</details>
+
+</div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const SNAP=[24,25,30,48,50,60,90,100,120,240,480];
+const mk=k=>({pending:null,k,name:k==='A'?'the face-on clip':'the down-the-line clip',v:$('#v'+k),cv:$('#c'+k),st:$('#s'+k),wrap:$('#s'+k+'-wrap'),im:$('#i'+k),rs:$('#r'+k),file:null,url:null,impact:0,set:false,fps:30,auto:true,lines:[],tmp:null,busy:false});
+const A=mk('A'),B=mk('B'),C=[A,B];
+const S={rate:0.25,loop:false,draw:false,playing:false,t:0,last:null,userLay:false};
+function setLay(on){$('#app').classList.toggle('stacked',on);$('#lay').setAttribute('aria-pressed',on);C.forEach(resize)}
+const msg=t=>{$('#msg').textContent=t};
+const ok=c=>!!c.file&&!c.busy&&c.v.readyState>=1&&isFinite(c.v.duration)&&c.v.duration>0;
+const live=()=>C.filter(ok);
+const step=()=>1/Math.max(30,...live().map(c=>c.fps));
+const clamp=(x,a,b)=>Math.min(Math.max(x,a),b);
+
+function range(){
+  const L=live();if(!L.length)return{a:0,b:0};
+  let a=-Infinity,b=Infinity;
+  for(const c of L){a=Math.max(a,-c.impact);b=Math.min(b,c.v.duration-c.impact)}
+  if(b<=a){a=Math.min(...L.map(c=>-c.impact));b=Math.max(...L.map(c=>c.v.duration-c.impact))}
+  return{a,b};
+}
+function fmt(t){if(Math.abs(t)<step()/2)return'Impact';return(t<0?'−':'+')+Math.abs(t).toFixed(3)+' s'}
+
+function ui(){
+  const L=live(),n=L.length,r=range(),sc=$('#sc');
+  sc.min=r.a;sc.max=r.b;sc.step=step()/4;sc.value=S.t;
+  const tl=$('#tl');tl.textContent=n?fmt(S.t):'—';tl.classList.toggle('at',n>0&&Math.abs(S.t)<step()/2);
+  for(const id of['#sc','#toImp','#back','#fwd','#play'])$(id).disabled=!n;
+  $('#auto').disabled=!n;
+  $('#play').textContent=S.playing?'Pause':'Play';
+  for(const c of C){
+    if(!c.file)c.im.textContent='No clip yet';
+    else if(c.busy)c.im.textContent='Reading clip…';
+    else c.im.innerHTML=c.set?'Impact at <b>'+c.impact.toFixed(3)+' s</b>':'Impact not set';
+    c.rs.options[0].textContent=c.auto&&c.file&&!c.busy?'Auto ('+c.fps+')':'Auto fps';
+  }
+}
+
+function seekAll(t){
+  const L=live();if(!L.length)return;
+  const r=range();t=clamp(t,r.a,r.b);S.t=t;
+  for(const c of L)c.v.currentTime=clamp(c.impact+t,0,c.v.duration-0.001);
+  ui();
+}
+const lo=()=>Math.max(range().a,-1.5),hi=()=>Math.min(range().b,0.75);
+
+async function play(){
+  const L=live();if(!L.length)return;
+  const r=range();
+  if(S.t>=r.b-step())seekAll(S.loop?lo():r.a);
+  else if(S.loop&&(S.t<lo()||S.t>=hi()))seekAll(lo());
+  else seekAll(S.t);
+  for(const c of L)c.v.playbackRate=S.rate;
+  S.playing=true;ui();
+  try{await Promise.all(L.map(c=>c.v.play()))}
+  catch(e){S.playing=false;for(const c of C)c.v.pause();ui();msg('Playback was blocked. Tap Play again.');return}
+  requestAnimationFrame(tick);
+}
+function pause(){const was=S.playing;S.playing=false;for(const c of C){c.v.pause();c.v.playbackRate=S.rate}const L=live();if(was&&L.length){S.t=L[0].v.currentTime-L[0].impact;seekAll(S.t)}else ui()}
+function tick(){
+  if(!S.playing)return;
+  const L=live();if(!L.length){pause();return}
+  const m=L[0],t=m.v.currentTime-m.impact;S.t=t;
+  for(const c of L.slice(1)){
+    const w=c.impact+t;
+    if(w>=0&&w<c.v.duration&&!c.v.seeking){const err=w-c.v.currentTime;
+      if(Math.abs(err)>0.15)c.v.currentTime=w;
+      else c.v.playbackRate=clamp(S.rate*(1+err*4),Math.max(0.0625,S.rate*0.7),S.rate*1.3);}
+    if(c.v.paused&&w>=0&&w<c.v.duration)c.v.play().catch(()=>{});
+  }
+  if(S.loop&&t>=hi())seekAll(lo());
+  else if(t>=range().b-0.005||L.some(c=>c.v.ended)){if(S.loop)seekAll(lo());else{pause();seekAll(range().b);return}}
+  ui();requestAnimationFrame(tick);
+}
+function frame(d){pause();seekAll(S.t+d*step())}
+
+function detectFps(c){
+  return new Promise(res=>{
+    const v=c.v;
+    if(!('requestVideoFrameCallback' in v))return res(30);
+    const ts=[];let done=false;
+    const fin=()=>{
+      if(done)return;done=true;v.pause();v.playbackRate=1;v.currentTime=0;
+      const d=[];for(let i=1;i<ts.length;i++){const x=ts[i]-ts[i-1];if(x>0.0015)d.push(x)}
+      if(d.length<2)return res(30);
+      d.sort((a,b)=>a-b);const f=1/d[Math.floor(d.length/2)];
+      res(SNAP.reduce((p,q)=>Math.abs(q-f)<Math.abs(p-f)?q:p,30));
+    };
+    const cb=(now,md)=>{if(done)return;ts.push(md.mediaTime);if(ts.length>=9)fin();else v.requestVideoFrameCallback(cb)};
+    v.requestVideoFrameCallback(cb);v.muted=true;v.playbackRate=0.2;
+    v.play().catch(fin);setTimeout(fin,2500);
+  });
+}
+
+function load(c,f){
+  if(!f)return;pause();
+  if(c.url)URL.revokeObjectURL(c.url);
+  c.file=f;c.url=URL.createObjectURL(f);c.set=false;c.impact=0;c.lines=[];c.busy=true;
+  c.wrap.classList.add('has');c.st.classList.add('has');
+  c.v.src=c.url;msg('Loading '+f.name+'…');ui();
+}
+for(const c of C){
+  $('#f'+c.k).addEventListener('change',e=>{load(c,e.target.files[0]);e.target.value=''});
+  c.v.addEventListener('loadedmetadata',async()=>{
+    if(c.auto)c.fps=await detectFps(c);
+    if(c.pending!=null){c.impact=c.pending;c.set=true;c.pending=null}
+    c.busy=false;resize(c);S.t=0;seekAll(0);
+    if(!S.userLay){const L=live();setLay(L.length>0&&L.every(x=>x.v.videoWidth>x.v.videoHeight))}
+    const both=A.file&&B.file&&!A.busy&&!B.busy;
+    msg(both&&A.set&&B.set?'Lined up using the phones\' clocks. Tap Auto-sync to fine-tune by the impact sound.':both?'Both clips loaded. Tap Auto-sync, or set impact on each clip by hand.':'Clip loaded. Add the other angle too.');
+  });
+  c.v.addEventListener('error',()=>{c.busy=false;c.file=null;c.wrap.classList.remove('has');c.st.classList.remove('has');msg("That video couldn't be opened in this browser. Try a clip recorded with the phone's regular camera app.");ui()});
+  c.rs.addEventListener('change',async()=>{
+    if(c.rs.value==='auto'){c.auto=true;if(c.file){pause();c.busy=true;ui();c.fps=await detectFps(c);c.busy=false;seekAll(S.t)}}
+    else{c.auto=false;c.fps=+c.rs.value}
+    ui();
+  });
+}
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.k){
+    const c=b.dataset.k==='A'?A:B;if(!ok(c))return;pause();
+    if('set' in b.dataset){c.impact=c.v.currentTime;c.set=true;seekAll(0);msg('Impact set on '+c.name+'.');}
+    else{c.v.currentTime=clamp(c.v.currentTime+(+b.dataset.n)/c.fps,0,c.v.duration-0.001);c.im.innerHTML='At '+c.v.currentTime.toFixed(3)+' s · tap Set impact here to lock it'}
+    return;
+  }
+  if(b.dataset.r){
+    S.rate=+b.dataset.r;for(const x of document.querySelectorAll('[data-r]'))x.setAttribute('aria-pressed',x===b);
+    for(const c of live())c.v.playbackRate=S.rate;return;
+  }
+});
+$('#play').onclick=()=>S.playing?pause():play();
+$('#back').onclick=()=>frame(-1);
+$('#fwd').onclick=()=>frame(1);
+$('#toImp').onclick=()=>{pause();seekAll(0)};
+$('#sc').addEventListener('input',e=>{if(S.playing)pause();seekAll(+e.target.value)});
+$('#loop').onclick=e=>{S.loop=!S.loop;e.currentTarget.setAttribute('aria-pressed',S.loop)};
+$('#lay').onclick=()=>{S.userLay=true;setLay(!$('#app').classList.contains('stacked'))};
+$('#draw').onclick=e=>{S.draw=!S.draw;$('#app').classList.toggle('drawing',S.draw);e.currentTarget.setAttribute('aria-pressed',S.draw);if(S.draw){pause();msg('Drag on either video to draw a line. Tap Draw lines again when done.')}};
+$('#undo').onclick=()=>{const c=S.last;if(c&&c.lines.length){c.lines.pop();paint(c)}};
+$('#clr').onclick=()=>{for(const c of C){c.lines=[];paint(c)}};
+$('#fs').onclick=()=>{
+  const el=$('#app');
+  try{
+    if(document.fullscreenElement)document.exitFullscreen();
+    else if(el.requestFullscreen)el.requestFullscreen().catch(()=>msg("Full screen isn't available here."));
+    else msg("Full screen isn't available here.");
+  }catch(e){msg("Full screen isn't available here.")}
+};
+
+$('#auto').onclick=async()=>{
+  const L=live();if(!L.length)return;
+  pause();$('#auto').disabled=true;msg('Listening for the impact sound…');
+  const bad=[];
+  for(const c of L){try{c.impact=await impactOf(c.file);c.set=true}catch(err){bad.push(c.name)}}
+  S.t=0;seekAll(0);
+  msg(bad.length?"Couldn't hear a clear impact in "+bad.join(' and ')+'. Step that clip to the moment of impact and tap Set impact here.':'Synced at impact. Check each clip shows club on ball; nudge ±1 frame and Set impact here if not.');
+  ui();
+};
+
+async function impactOf(f){
+  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw new Error('noaudio');
+  const ac=new AC();let ab;
+  try{ab=await ac.decodeAudioData(await f.arrayBuffer())}
+  catch(e){throw new Error('noaudio')}
+  finally{try{ac.close()}catch(e){}}
+  const sr=ab.sampleRate,n=ab.length,nc=ab.numberOfChannels,ch=[];
+  for(let i=0;i<nc;i++)ch.push(ab.getChannelData(i));
+  const mono=j=>{let x=0;for(let k=0;k<nc;k++)x+=ch[k][j];return x/nc};
+  const hop=Math.max(1,Math.round(sr*0.004)),W=Math.floor(n/hop),e=new Float32Array(W);
+  let prev=0;
+  for(let w=0;w<W;w++){let s=0;for(let j=w*hop,end=j+hop;j<end;j++){const x=mono(j),d=x-prev;prev=x;s+=d*d}e[w]=s/hop}
+  const back=12;let best=-1,bs=0,mx=0;
+  for(let w=back;w<W;w++){let m=0;for(let j=w-back;j<w;j++)m+=e[j];m/=back;const sc=e[w]-3*m;if(sc>bs){bs=sc;best=w}if(e[w]>mx)mx=e[w]}
+  if(best<0||mx<1e-8)throw new Error('quiet');
+  const a=Math.max(1,(best-1)*hop),b=Math.min(n-1,(best+2)*hop);
+  let pk=0;const D=j=>Math.abs(mono(j)-mono(j-1));
+  for(let j=a;j<b;j++)pk=Math.max(pk,D(j));
+  let t=best*hop;for(let j=a;j<b;j++){if(D(j)>=0.3*pk){t=j;break}}
+  return t/sr;
+}
+
+function rect(c){
+  const W=c.st.clientWidth,H=c.st.clientHeight,vw=c.v.videoWidth||16,vh=c.v.videoHeight||9,s=Math.min(W/vw,H/vh),w=vw*s,h=vh*s;
+  return{x:(W-w)/2,y:(H-h)/2,w,h,W,H};
+}
+function resize(c){const d=devicePixelRatio||1;c.cv.width=Math.round(c.st.clientWidth*d);c.cv.height=Math.round(c.st.clientHeight*d);paint(c)}
+function paint(c){
+  const g=c.cv.getContext('2d'),d=devicePixelRatio||1,R=rect(c);
+  g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,R.W,R.H);
+  const all=c.tmp?[...c.lines,c.tmp]:c.lines;
+  g.lineCap='round';
+  for(const l of all){
+    const p=[R.x+l.x1*R.w,R.y+l.y1*R.h,R.x+l.x2*R.w,R.y+l.y2*R.h];
+    g.strokeStyle='rgba(0,0,0,.55)';g.lineWidth=5;g.beginPath();g.moveTo(p[0],p[1]);g.lineTo(p[2],p[3]);g.stroke();
+    g.strokeStyle='#ffe14d';g.lineWidth=2.5;g.beginPath();g.moveTo(p[0],p[1]);g.lineTo(p[2],p[3]);g.stroke();
+  }
+}
+function pt(c,ev){const b=c.cv.getBoundingClientRect(),R=rect(c);return{x:(ev.clientX-b.left-R.x)/R.w,y:(ev.clientY-b.top-R.y)/R.h}}
+for(const c of C){
+  c.cv.addEventListener('pointerdown',ev=>{if(!S.draw||!ok(c))return;ev.preventDefault();c.cv.setPointerCapture(ev.pointerId);const p=pt(c,ev);c.tmp={x1:p.x,y1:p.y,x2:p.x,y2:p.y};paint(c)});
+  c.cv.addEventListener('pointermove',ev=>{if(!c.tmp)return;const p=pt(c,ev);c.tmp.x2=p.x;c.tmp.y2=p.y;paint(c)});
+  const end=()=>{if(!c.tmp)return;const l=c.tmp;c.tmp=null;if(Math.hypot(l.x2-l.x1,l.y2-l.y1)>0.02){c.lines.push(l);S.last=c}paint(c)};
+  c.cv.addEventListener('pointerup',end);c.cv.addEventListener('pointercancel',end);
+}
+const ro=new ResizeObserver(()=>C.forEach(resize));C.forEach(c=>ro.observe(c.st));
+
+document.addEventListener('keydown',e=>{
+  if(e.target.matches('input,select'))return;
+  if(e.key===' '){e.preventDefault();if(live().length)(S.playing?pause():play())}
+  else if(e.key==='ArrowLeft'&&live().length)frame(-1);
+  else if(e.key==='ArrowRight'&&live().length)frame(1);
+});
+ui();
+const P=new URLSearchParams(location.search);
+if(P.get('app')){
+  document.body.classList.add('appmode');
+  for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
+  (async()=>{
+    msg('Loading clips…');
+    const plan=[[A,P.get('a'),P.get('ia'),'face-on.mp4'],[B,P.get('b'),P.get('ib'),'down-the-line.mp4']];
+    for(const [c,u,imp,nm] of plan){
+      if(!u){c.st.querySelector('.empty span').innerHTML='<b>No clip</b>';continue}
+      try{
+        const r=await fetch(u);if(!r.ok)throw new Error(r.status);
+        const bl=await r.blob();
+        c.pending=imp!=null?+imp:null;
+        load(c,new File([bl],nm,{type:'video/mp4'}));
+      }catch(err){msg("Couldn't load "+c.name+'.')}
+    }
+  })();
+}
+}
+</script>
+</body></html>

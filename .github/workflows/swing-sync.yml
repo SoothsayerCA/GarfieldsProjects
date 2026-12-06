@@ -1,0 +1,64 @@
+name: Build Swing Sync app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "swing-sync/**"
+      - ".github/workflows/swing-sync.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: swing-sync
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build the APK
+        run: |
+          set -o pipefail
+          gradle assembleRelease --stacktrace --no-daemon 2>&1 | tee build.log
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk "SwingSync-${{ github.run_number }}.apk"
+
+      - name: Publish it on the Releases page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "swing-sync-v0.1.${{ github.run_number }}" \
+            "SwingSync-${{ github.run_number }}.apk" \
+            --title "Swing Sync build ${{ github.run_number }}" \
+            --notes "On each phone: tap SwingSync-${{ github.run_number }}.apk below to download, then open it to install." \
+            --latest
+
+      # If the build fails, save the log to a 'ci-logs' branch so it can be read and fixed.
+      - name: Save build log on failure
+        if: failure()
+        run: |
+          cp build.log /tmp/build.log 2>/dev/null || echo "No build log" > /tmp/build.log
+          cd ..
+          git config user.name "swing-sync-ci"
+          git config user.email "swing-sync-ci@users.noreply.github.com"
+          git fetch origin ci-logs:ci-logs 2>/dev/null || true
+          git checkout ci-logs 2>/dev/null || git checkout --orphan ci-logs
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          tail -c 200000 /tmp/build.log > build.log
+          git add build.log
+          git commit -m "Build ${{ github.run_number }} failed: log" || true
+          git push origin ci-logs --force
