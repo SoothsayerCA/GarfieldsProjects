@@ -14,6 +14,12 @@ import java.util.Locale
  * Start times are in the main phone's clock (nanoseconds), so the player can line them up.
  */
 object Sessions {
+    const val ANALYSIS = "analysis"
+    const val LAUNCH = "lm"
+
+    val CLUBS = listOf("Driver", "3-wood", "5-wood", "Hybrid", "3-iron", "4-iron", "5-iron", "6-iron",
+        "7-iron", "8-iron", "9-iron", "PW", "Gap wedge", "Sand wedge", "Lob wedge")
+
     fun root(c: Context): File = File(c.filesDir, "sessions").apply { mkdirs() }
 
     fun newName(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -46,7 +52,12 @@ object Sessions {
             val carry = res.optDouble("carry", Double.NaN)
             if (!carry.isNaN()) "\n$club · ${carry.toInt()} yd carry (est.)" else "\n$club"
         } else ""
-        return "$date  ·  $angles$shot"
+        val mode = when (readMeta(dir).optString("mode", "")) {
+            LAUNCH -> "Launch monitor  ·  "
+            ANALYSIS -> "Swing analysis  ·  "
+            else -> ""
+        }
+        return "$mode$date  ·  $angles$shot"
     }
 
     /** One measured shot, read from a session's meta.json. */

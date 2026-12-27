@@ -68,6 +68,8 @@ class PlayerActivity : AppCompatActivity() {
             q.append("&ib=").append(String.format(Locale.US, "%.4f", ib))
         }
 
+        meta.optString("mode", "").takeIf { it.isNotEmpty() }?.let { q.append("&mode=").append(Uri.encode(it)) }
+        meta.optString("club", "").takeIf { it.isNotEmpty() }?.let { q.append("&club=").append(Uri.encode(it)) }
         if (hasA && meta.has("fpsA")) q.append("&fa=").append(meta.optInt("fpsA"))
         if (hasB && meta.has("fpsB")) q.append("&fb=").append(meta.optInt("fpsB"))
 

@@ -6,7 +6,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.ScrollView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -19,6 +21,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var list: LinearLayout
     private lateinit var stats: LinearLayout
     private var pendingRole: String? = null
+    private lateinit var modeA: Button
+    private lateinit var modeL: Button
+    private lateinit var modeInfo: TextView
+    private val prefs by lazy { getSharedPreferences("swing", MODE_PRIVATE) }
+    private var mode: String = Sessions.ANALYSIS
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -53,6 +60,18 @@ class MainActivity : AppCompatActivity() {
             Ui.gap(this, 6)
         )
 
+        mode = prefs.getString("mode", Sessions.ANALYSIS) ?: Sessions.ANALYSIS
+        col.addView(Ui.text(this, "Mode", 22f, Ui.INK, bold = true), Ui.gap(this, 24))
+        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        modeA = Ui.button(this, "Swing analysis") { setMode(Sessions.ANALYSIS) }
+        modeL = Ui.button(this, "Launch monitor") { setMode(Sessions.LAUNCH) }
+        modes.addView(modeA, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Ui.dp(this@MainActivity, 6) })
+        modes.addView(modeL, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = Ui.dp(this@MainActivity, 6) })
+        col.addView(modes, Ui.gap(this, 8))
+        modeInfo = Ui.text(this, "", 14f, Ui.MUTED)
+        col.addView(modeInfo, Ui.gap(this, 6))
+        setMode(mode)
+
         col.addView(Ui.text(this, "1. On the phone you'll watch on:", 15f, Ui.INK, bold = true), Ui.gap(this, 24))
         col.addView(Ui.button(this, "Main camera (face-on)") { askThenStart(CaptureActivity.MAIN) }, Ui.gap(this, 8))
         col.addView(Ui.text(this, "2. On the other phone:", 15f, Ui.INK, bold = true), Ui.gap(this, 16))
@@ -62,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         col.addView(Ui.text(this, "Your numbers", 22f, Ui.INK, bold = true), Ui.gap(this, 32))
-        col.addView(Ui.text(this, "Averages by club from swings you've measured (open a swing, tap Measure swing).", 14f, Ui.MUTED), Ui.gap(this, 4))
+        col.addView(Ui.text(this, "Averages by club from measured swings (Launch monitor mode).", 14f, Ui.MUTED), Ui.gap(this, 4))
         stats = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(stats, Ui.gap(this, 8))
 
@@ -89,8 +108,7 @@ class MainActivity : AppCompatActivity() {
             stats.addView(Ui.text(this, "No measured swings yet.", 15f, Ui.MUTED))
             return
         }
-        val order = listOf("Driver", "3-wood", "5-wood", "Hybrid", "3-iron", "4-iron", "5-iron", "6-iron",
-            "7-iron", "8-iron", "9-iron", "PW", "Gap wedge", "Sand wedge", "Lob wedge")
+        val order = Sessions.CLUBS
         val byClub = shots.groupBy { it.club }.toSortedMap(compareBy { order.indexOf(it).let { i -> if (i < 0) 99 else i } })
         fun avg(v: List<Double>): String = v.filter { !it.isNaN() }.let { if (it.isEmpty()) "—" else it.average().toInt().toString() }
         for ((club, group) in byClub) {
@@ -154,7 +172,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setMode(m: String) {
+        mode = m
+        prefs.edit().putString("mode", m).apply()
+        val on = Ui.GREEN
+        val off = Color.parseColor("#9AA89F")
+        Ui.tint(modeA, if (m == Sessions.ANALYSIS) on else off)
+        Ui.tint(modeL, if (m == Sessions.LAUNCH) on else off)
+        modeInfo.text = if (m == Sessions.LAUNCH)
+            "Main phone records at 240 fps (no sound). Pick your club before hitting; the player opens ready to measure club speed, ball speed, launch and carry."
+        else
+            "Both phones record smooth 60 fps video with sound. Watch both angles in sync, slow it down, loop and draw lines. No measuring."
+    }
+
     private fun startCapture(role: String) {
-        startActivity(Intent(this, CaptureActivity::class.java).putExtra(CaptureActivity.EXTRA_ROLE, role))
+        startActivity(
+            Intent(this, CaptureActivity::class.java)
+                .putExtra(CaptureActivity.EXTRA_ROLE, role)
+                .putExtra(CaptureActivity.EXTRA_MODE, mode)
+        )
     }
 }

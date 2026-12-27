@@ -8,6 +8,13 @@ Record your golf swing from two Android phones at once, then watch both angles s
 2. Open the downloaded file. If Android asks, allow your browser to **install unknown apps**.
 3. Newer builds install over older ones; your saved swings are kept.
 
+## Modes
+
+Pick a mode on the home screen before starting the cameras:
+
+- **Swing analysis:** both phones record 60 fps video with sound. Watch both angles in sync, slow it down, loop and draw. No measuring.
+- **Launch monitor:** the main phone records at 240 fps (no sound). Pick the club on the camera screen before hitting; the player opens ready to measure. Measured swings feed the per-club averages.
+
 ## Use
 
 1. **Main phone** (the one you'll watch on): open Swing Sync → **Main camera (face-on)**. Put it in front of you at chest height.

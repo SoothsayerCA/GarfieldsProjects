@@ -343,6 +343,7 @@ async function autoSync(){
   msg(miss.length?"Couldn't find impact automatically in "+miss.join(' and ')+'. Step that clip to the moment the club meets the ball and tap Set impact here.'
     :'Lined up at impact automatically ('+L.map(c=>(c===A?'face-on':'down-the-line')+': '+(how[c.k]==='sound'?'impact sound':'ball leaving')).join(', ')+'). Nudge ±1 frame and Set impact here if a clip looks off.');
   ui();
+  const after=window.__afterSync;window.__afterSync=null;if(after)after();
 }
 
 function seekTo(c,t){return new Promise(res=>{let done=false;const fin=()=>{if(done)return;done=true;c.v.removeEventListener('seeked',fin);requestAnimationFrame(()=>res())};c.v.addEventListener('seeked',fin);c.v.currentTime=t;setTimeout(fin,1000)})}
@@ -599,6 +600,12 @@ M.render();
 if(APP){
   const P=new URLSearchParams(location.search);
   document.body.classList.add('appmode');
+  const MODE=P.get('mode'),CLUB=P.get('club');
+  if(MODE==='analysis')$('#mbtn').hidden=true;
+  if(MODE==='lm'){
+    $('#auto').classList.remove('primary');$('#mbtn').classList.add('primary');
+    window.__afterSync=()=>{if(CLUB&&!M.res){M.club=CLUB;$('#club').value=CLUB;M.compute();M.render()}if(!M.on)M.toggle(true)};
+  }
   for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
   try{const saved=window.SwingSyncApp&&window.SwingSyncApp.loadResult();if(saved)M.restore=JSON.parse(saved)}catch(e){}
   (async()=>{

@@ -72,6 +72,7 @@ class CaptureActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ROLE = "role"
+        const val EXTRA_MODE = "mode"
         const val MAIN = "main"
         const val SECOND = "second"
         private const val SERVICE_ID = "com.garfield.swingsync.v1"
@@ -82,6 +83,11 @@ class CaptureActivity : AppCompatActivity() {
     private data class Meta(val session: String, val startNs: Long, val fps: Int)
 
     private lateinit var role: String
+    private var mode: String = Sessions.ANALYSIS
+    private val isLaunch get() = mode == Sessions.LAUNCH
+    private val prefs by lazy { getSharedPreferences("swing", MODE_PRIVATE) }
+    private var club = "Driver"
+    private var clubBtn: Button? = null
     private val isMain get() = role == MAIN
 
     private lateinit var previewView: PreviewView
@@ -134,6 +140,9 @@ class CaptureActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         role = intent.getStringExtra(EXTRA_ROLE) ?: MAIN
+        mode = intent.getStringExtra(EXTRA_MODE) ?: Sessions.ANALYSIS
+        wantHighSpeed = isLaunch
+        club = prefs.getString("club", "Driver") ?: "Driver"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         startCamera()
@@ -184,7 +193,8 @@ class CaptureActivity : AppCompatActivity() {
 
         val badge = Ui.text(
             this,
-            if (isMain) "MAIN · FACE-ON" else "SECOND · DOWN-THE-LINE",
+            (if (isMain) "MAIN · FACE-ON" else "SECOND · DOWN-THE-LINE") +
+                if (isMain) (if (isLaunch) "  ·  LAUNCH MONITOR" else "  ·  SWING ANALYSIS") else "",
             13f, Color.WHITE, bold = true
         ).apply {
             val p = Ui.dp(this@CaptureActivity, 8)
@@ -202,10 +212,16 @@ class CaptureActivity : AppCompatActivity() {
         devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         panel.addView(devices, Ui.gap(this, 4))
         if (isMain) {
-            val fb = Ui.button(this, "Checking for 240 fps…", Ui.INK) { toggleHighSpeed() }
-            fb.textSize = 14f
-            panel.addView(fb, Ui.gap(this, 8))
-            fpsBtn = fb
+            if (isLaunch) {
+                val cb = Ui.button(this, "Club: $club · tap to change", Ui.GREEN) { pickClub() }
+                cb.textSize = 15f
+                panel.addView(cb, Ui.gap(this, 8))
+                clubBtn = cb
+                val fb = Ui.button(this, "Checking for 240 fps…", Ui.INK) { toggleHighSpeed() }
+                fb.textSize = 14f
+                panel.addView(fb, Ui.gap(this, 8))
+                fpsBtn = fb
+            }
             val vb = Ui.button(this, "Voice control: off · tap to turn on", Ui.INK) { setVoice(!voiceOn) }
             vb.textSize = 14f
             panel.addView(vb, Ui.gap(this, 8))
@@ -307,6 +323,19 @@ class CaptureActivity : AppCompatActivity() {
         }
     }
 
+    private fun pickClub() {
+        val clubs = Sessions.CLUBS.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Which club?")
+            .setSingleChoiceItems(clubs, clubs.indexOf(club).coerceAtLeast(0)) { d, i ->
+                club = clubs[i]
+                prefs.edit().putString("club", club).apply()
+                clubBtn?.text = "Club: $club · tap to change"
+                d.dismiss()
+            }
+            .show()
+    }
+
     private fun toggleHighSpeed() {
         if (isRecording || pendingStart != null) { toast("Stop recording first."); return }
         if (!highSpeedAvailable && !highSpeed) { toast("This phone's camera doesn't offer 240 fps to apps."); return }
@@ -340,7 +369,7 @@ class CaptureActivity : AppCompatActivity() {
         var pending = vc.output.prepareRecording(this, opts)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-            && !highSpeed
+            && !highSpeed && !(voiceOn && isMain)
         ) pending = pending.withAudioEnabled()
         isRecording = true
         recording = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev, name, file) }
@@ -388,7 +417,7 @@ class CaptureActivity : AppCompatActivity() {
             }
             voiceOn = true
             listen()
-            if (!highSpeed) toast("Tip: voice \"stop\" works best at 240 fps. When recording with sound, the microphone may be busy.")
+            if (!highSpeed) toast("While voice control is on, this phone records without sound so it can hear \"stop\". The other phone still records sound for syncing.")
         } else {
             voiceOn = false
             try { recognizer?.cancel() } catch (_: Exception) {}
@@ -471,7 +500,11 @@ class CaptureActivity : AppCompatActivity() {
         val name = Sessions.newName()
         session = name
         watchBtn?.visibility = View.GONE
-        Sessions.writeMeta(Sessions.dir(this, name)) { it.put("expectB", peerId != null) }
+        Sessions.writeMeta(Sessions.dir(this, name)) {
+            it.put("expectB", peerId != null)
+            it.put("mode", mode)
+            if (isLaunch) it.put("club", club)
+        }
         val startAt = SystemClock.elapsedRealtimeNanos() + START_DELAY_NS
         peerId?.let { send(it, "REC|${startAt + offsetNs}|$name") }
         scheduleStart(startAt, name, "a.mp4")
