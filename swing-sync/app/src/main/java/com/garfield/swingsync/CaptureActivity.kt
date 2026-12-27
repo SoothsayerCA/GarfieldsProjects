@@ -214,7 +214,7 @@ class CaptureActivity : AppCompatActivity() {
         panel.addView(devices, Ui.gap(this, 4))
         if (isMain) {
             if (isLaunch) {
-                val cb = Ui.button(this, "Club: $club · tap to change", Ui.GREEN) { pickClub() }
+                val cb = Ui.button(this, clubLabel(), Ui.GREEN) { pickClub() }
                 cb.textSize = 15f
                 panel.addView(cb, Ui.gap(this, 8))
                 clubBtn = cb
@@ -324,6 +324,8 @@ class CaptureActivity : AppCompatActivity() {
         }
     }
 
+    private fun clubLabel(): String = "Club: $club  ·  ${Bag.active(this).name}  ·  tap to change"
+
     private fun pickClub() {
         val bag = Bag.load(this)
         val clubs = bag.map { it.name }.toTypedArray()
@@ -333,7 +335,7 @@ class CaptureActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, clubs.indexOf(club).coerceAtLeast(0)) { d, i ->
                 club = clubs[i]
                 prefs.edit().putString("club", club).apply()
-                clubBtn?.text = "Club: $club · tap to change"
+                clubBtn?.text = clubLabel()
                 d.dismiss()
             }
             .show()
@@ -508,7 +510,10 @@ class CaptureActivity : AppCompatActivity() {
             it.put("mode", mode)
             if (isLaunch) {
                 it.put("club", club)
-                Bag.load(this).firstOrNull { k -> k.name == club }?.loft?.takeIf { l -> !l.isNaN() }?.let { l -> it.put("loft", l) }
+                val bag = Bag.active(this)
+                it.put("profile", bag.id)
+                it.put("profileName", bag.name)
+                bag.clubs.firstOrNull { k -> k.name == club }?.loft?.takeIf { l -> !l.isNaN() }?.let { l -> it.put("loft", l) }
             }
         }
         val startAt = SystemClock.elapsedRealtimeNanos() + START_DELAY_NS

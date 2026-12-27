@@ -46,11 +46,13 @@ object Sessions {
             a -> "face-on only"
             else -> "down-the-line only"
         }
+        val bagName = readMeta(dir).optString("profileName", "")
         val res = readMeta(dir).optJSONObject("result")?.optJSONObject("res")
         val shot = if (res != null) {
             val club = res.optString("club", "")
             val carry = res.optDouble("carry", Double.NaN)
-            if (!carry.isNaN()) "\n$club · ${carry.toInt()} yd carry (est.)" else "\n$club"
+            val bag = if (bagName.isNotEmpty()) " ($bagName)" else ""
+            if (!carry.isNaN()) "\n$club$bag · ${carry.toInt()} yd carry (est.)" else "\n$club$bag"
         } else ""
         val mode = when (readMeta(dir).optString("mode", "")) {
             LAUNCH -> "Launch monitor  ·  "
@@ -63,8 +65,12 @@ object Sessions {
     /** One measured shot, read from a session's meta.json. */
     data class Shot(val club: String, val clubMph: Double, val ballMph: Double, val launch: Double, val carry: Double)
 
-    fun shots(c: Context): List<Shot> = list(c).mapNotNull { d ->
-        val r = readMeta(d).optJSONObject("result")?.optJSONObject("res") ?: return@mapNotNull null
+    /** Measured shots for one bag profile. Swings from before profiles existed count toward the first bag. */
+    fun shots(c: Context, profileId: String, firstId: String): List<Shot> = list(c).mapNotNull { d ->
+        val meta = readMeta(d)
+        val owner = meta.optString("profile", "").ifEmpty { firstId }
+        if (owner != profileId) return@mapNotNull null
+        val r = meta.optJSONObject("result")?.optJSONObject("res") ?: return@mapNotNull null
         Shot(
             r.optString("club", "?"),
             r.optDouble("clubMph", Double.NaN),

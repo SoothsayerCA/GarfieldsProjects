@@ -81,7 +81,11 @@ class PlayerActivity : AppCompatActivity() {
     /** Lets the player save and reload this swing's measurements (stored in meta.json as "result"). */
     class Bridge(private val dir: File, private val ctx: android.content.Context) {
         @JavascriptInterface
-        fun getBag(): String = Bag.toJson(Bag.load(ctx))
+        fun getBag(): String {
+            val id = Sessions.readMeta(dir).optString("profile", "")
+            val p = Bag.profile(ctx, id.ifEmpty { null }) ?: Bag.active(ctx)
+            return Bag.toJson(p.clubs)
+        }
 
         @JavascriptInterface
         fun saveResult(json: String) {

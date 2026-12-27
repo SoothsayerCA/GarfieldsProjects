@@ -15,7 +15,7 @@ Pick a mode on the home screen before starting the cameras:
 - **Swing analysis:** both phones record 60 fps video with sound. Watch both angles in sync, slow it down, loop and draw. No measuring.
 - **Launch monitor:** the main phone records at 240 fps (no sound). Pick the club on the camera screen before hitting; the player opens ready to measure. Measured swings feed the per-club averages.
 
-**My bag** (home screen): your clubs and their lofts. Loft is used to estimate spin: spin ≈ ball speed × (−14.39 + 1.48 × launch + 1.509 × loft), fitted to Trackman PGA and LPGA tour averages (about 9% error on clubs left out of the fit, versus 34% without loft). Attack angle is measured from the clubhead taps and shown, but it didn't improve the spin fit, so it isn't used there.
+**Bags** (home screen): one or more bag profiles, each with its own clubs, lofts and per-club averages (one per golfer or per set). The active bag is used when recording in Launch monitor mode, and each swing remembers which bag it used. Loft is used to estimate spin: spin ≈ ball speed × (−14.39 + 1.48 × launch + 1.509 × loft), fitted to Trackman PGA and LPGA tour averages (about 9% error on clubs left out of the fit, versus 34% without loft). Attack angle is measured from the clubhead taps and shown, but it didn't improve the spin fit, so it isn't used there.
 
 ## Use
 

@@ -24,6 +24,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeA: Button
     private lateinit var modeL: Button
     private lateinit var modeInfo: TextView
+    private lateinit var bagBtn: Button
+    private lateinit var statsTitle: TextView
     private val prefs by lazy { getSharedPreferences("swing", MODE_PRIVATE) }
     private var mode: String = Sessions.ANALYSIS
 
@@ -71,9 +73,10 @@ class MainActivity : AppCompatActivity() {
         modeInfo = Ui.text(this, "", 14f, Ui.MUTED)
         col.addView(modeInfo, Ui.gap(this, 6))
         setMode(mode)
-        col.addView(Ui.button(this, "My bag: clubs and lofts", Color.parseColor("#2F4A3A")) {
+        bagBtn = Ui.button(this, "Bag", Color.parseColor("#2F4A3A")) {
             startActivity(Intent(this, BagActivity::class.java))
-        }, Ui.gap(this, 10))
+        }
+        col.addView(bagBtn, Ui.gap(this, 10))
 
         col.addView(Ui.text(this, "1. On the phone you'll watch on:", 15f, Ui.INK, bold = true), Ui.gap(this, 24))
         col.addView(Ui.button(this, "Main camera (face-on)") { askThenStart(CaptureActivity.MAIN) }, Ui.gap(this, 8))
@@ -83,8 +86,9 @@ class MainActivity : AppCompatActivity() {
             Ui.gap(this, 8)
         )
 
-        col.addView(Ui.text(this, "Your numbers", 22f, Ui.INK, bold = true), Ui.gap(this, 32))
-        col.addView(Ui.text(this, "Averages by club from measured swings (Launch monitor mode).", 14f, Ui.MUTED), Ui.gap(this, 4))
+        statsTitle = Ui.text(this, "Your numbers", 22f, Ui.INK, bold = true)
+        col.addView(statsTitle, Ui.gap(this, 32))
+        col.addView(Ui.text(this, "Averages by club from measured swings with this bag (Launch monitor mode).", 14f, Ui.MUTED), Ui.gap(this, 4))
         stats = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(stats, Ui.gap(this, 8))
 
@@ -106,7 +110,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshStats() {
         stats.removeAllViews()
-        val shots = Sessions.shots(this)
+        val bag = Bag.active(this)
+        bagBtn.text = "Bag: ${bag.name}  ·  clubs, lofts, switch"
+        statsTitle.text = "Your numbers  ·  ${bag.name}"
+        val shots = Sessions.shots(this, bag.id, Bag.firstId(this))
         if (shots.isEmpty()) {
             stats.addView(Ui.text(this, "No measured swings yet.", 15f, Ui.MUTED))
             return
