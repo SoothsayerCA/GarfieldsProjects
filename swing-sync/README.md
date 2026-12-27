@@ -13,8 +13,8 @@ Record your golf swing from two Android phones at once, then watch both angles s
 1. **Main phone** (the one you'll watch on): open Swing Sync → **Main camera (face-on)**. Put it in front of you at chest height.
 2. **Second phone**: open Swing Sync → **Second camera (down-the-line)**. Put it behind you, looking down the target line at hand height.
 3. On the main phone, tap **Connect to …**, then tap **Pair** on both phones after checking the codes match.
-4. Wait for "Clocks synced", tap **Record**, swing, tap **Stop**.
-5. The second phone sends its clip over automatically. Tap **Watch this swing**.
+4. Wait for "Clocks synced", tap **Record**, swing, tap **Stop**. Or turn on **Voice control** and say "record" and "stop" (a beep confirms each; recording stops by itself after 30 seconds).
+5. The second phone sends its clip over automatically. Tap **Watch this swing**. The player lines both clips up at impact by itself: by the impact sound where a clip has sound, and by the moment the ball leaves its spot on silent 240 fps clips.
 6. In the player, tap **Auto-sync by impact sound** to fine-tune, then use ¼× / ⅛×, frame steps, Loop swing and Draw lines.
 7. Tap **Measure swing**, pick the club, and follow the five taps (ball at address, ball twice in flight, clubhead twice before impact). You get club speed, ball speed, smash factor and launch angle (measured) plus carry and peak height (estimated). Results are saved with the swing and averaged by club on the home screen.
 

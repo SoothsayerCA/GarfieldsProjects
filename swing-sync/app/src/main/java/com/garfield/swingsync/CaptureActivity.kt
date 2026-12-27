@@ -10,6 +10,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import java.util.Locale
 import android.util.Range
 import android.view.Gravity
 import android.view.OrientationEventListener
@@ -95,6 +101,14 @@ class CaptureActivity : AppCompatActivity() {
     private var highSpeedAvailable = false
     private var wantHighSpeed = true
     private var fpsBtn: Button? = null
+
+    // Voice control (main phone): say "record" to start and "stop" to stop.
+    private var voiceBtn: Button? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var voiceOn = false
+    private var lastCmdAt = 0L
+    private val autoStop = Runnable { if (isRecording) { stopTake(); setStatus("Stopped automatically after 30 seconds.") } }
+    private val tone: ToneGenerator? by lazy { try { ToneGenerator(AudioManager.STREAM_MUSIC, 90) } catch (e: Exception) { null } }
     private var orientationListener: OrientationEventListener? = null
 
     private var peerId: String? = null
@@ -141,16 +155,20 @@ class CaptureActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         orientationListener?.enable()
+        if (voiceOn) listen()
     }
 
     override fun onPause() {
         super.onPause()
         orientationListener?.disable()
+        try { recognizer?.cancel() } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         try { recording?.stop() } catch (_: Exception) {}
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        try { tone?.release() } catch (_: Exception) {}
         try {
             conn.stopDiscovery()
             conn.stopAdvertising()
@@ -188,6 +206,10 @@ class CaptureActivity : AppCompatActivity() {
             fb.textSize = 14f
             panel.addView(fb, Ui.gap(this, 8))
             fpsBtn = fb
+            val vb = Ui.button(this, "Voice control: off · tap to turn on", Ui.INK) { setVoice(!voiceOn) }
+            vb.textSize = 14f
+            panel.addView(vb, Ui.gap(this, 8))
+            voiceBtn = vb
             val rb = Ui.button(this, "Record", Ui.RED) { onRecordTapped() }
             panel.addView(rb, Ui.gap(this, 10))
             recBtn = rb
@@ -328,6 +350,11 @@ class CaptureActivity : AppCompatActivity() {
         when (ev) {
             is VideoRecordEvent.Start -> {
                 localStartNs = SystemClock.elapsedRealtimeNanos()
+                if (voiceOn && isMain) {
+                    beep(1)
+                    handler.removeCallbacks(autoStop)
+                    handler.postDelayed(autoStop, 30_000L)
+                }
                 setStatus("● Recording at $fps fps" + if (highSpeed) " (slow motion, no sound)" else "")
                 if (isMain) Sessions.writeMeta(Sessions.dir(this, name)) {
                     it.put("aStart", localStartNs)
@@ -338,6 +365,8 @@ class CaptureActivity : AppCompatActivity() {
             is VideoRecordEvent.Finalize -> {
                 isRecording = false
                 recording = null
+                handler.removeCallbacks(autoStop)
+                if (voiceOn && isMain) beep(2)
                 if (!file.exists() || file.length() == 0L) {
                     setStatus("Recording failed (error ${ev.error}). Try again.")
                     return
@@ -346,6 +375,91 @@ class CaptureActivity : AppCompatActivity() {
             }
             else -> {}
         }
+    }
+
+    // ---------- voice control ----------
+
+    private fun setVoice(on: Boolean) {
+        if (on) {
+            if (recognizer == null) recognizer = makeRecognizer()?.also { it.setRecognitionListener(speechListener) }
+            if (recognizer == null) {
+                toast("Speech recognition isn't available on this phone.")
+                return
+            }
+            voiceOn = true
+            listen()
+            if (!highSpeed) toast("Tip: voice \"stop\" works best at 240 fps. When recording with sound, the microphone may be busy.")
+        } else {
+            voiceOn = false
+            try { recognizer?.cancel() } catch (_: Exception) {}
+        }
+        voiceBtn?.text = if (voiceOn) "Listening: say \"record\" or \"stop\" · tap to turn off" else "Voice control: off · tap to turn on"
+        voiceBtn?.let { Ui.tint(it, if (voiceOn) Ui.GREEN else Ui.INK) }
+    }
+
+    private fun makeRecognizer(): SpeechRecognizer? {
+        if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            return SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        }
+        if (SpeechRecognizer.isRecognitionAvailable(this)) return SpeechRecognizer.createSpeechRecognizer(this)
+        return null
+    }
+
+    private fun listen() {
+        if (!voiceOn) return
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        try { recognizer?.startListening(i) } catch (_: Exception) {}
+    }
+
+    /** Looks for "record"/"start" or "stop"/"cut" in what was heard. Returns true if it acted. */
+    private fun handleSpeech(b: Bundle?): Boolean {
+        val heard = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCmdAt < 1500) return false
+        val words = heard.split(Regex("[^a-z]+"))
+        val busy = isRecording || pendingStart != null
+        val start = !busy && words.any { it == "record" || it == "start" }
+        val stop = busy && words.any { it == "stop" || it == "cut" }
+        if (!start && !stop) return false
+        lastCmdAt = now
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        if (start) onRecordTapped() else stopTake()
+        handler.postDelayed({ listen() }, 400)
+        return true
+    }
+
+    private val speechListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+        override fun onPartialResults(partialResults: Bundle?) { handleSpeech(partialResults) }
+        override fun onResults(results: Bundle?) {
+            if (!handleSpeech(results)) handler.postDelayed({ listen() }, 150)
+        }
+        override fun onError(error: Int) {
+            if (!voiceOn) return
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                setVoice(false)
+                toast("Voice control needs the microphone permission.")
+                return
+            }
+            handler.postDelayed({ listen() }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 800L else 250L)
+        }
+    }
+
+    private fun beep(times: Int) {
+        val t = tone ?: return
+        t.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+        if (times > 1) handler.postDelayed({ t.startTone(ToneGenerator.TONE_PROP_BEEP, 150) }, 300)
     }
 
     // ---------- main phone: record / stop / watch ----------
