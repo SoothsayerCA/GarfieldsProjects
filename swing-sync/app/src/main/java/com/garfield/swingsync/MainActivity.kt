@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var list: LinearLayout
+    private lateinit var stats: LinearLayout
     private var pendingRole: String? = null
 
     private val permLauncher =
@@ -60,6 +61,11 @@ class MainActivity : AppCompatActivity() {
             Ui.gap(this, 8)
         )
 
+        col.addView(Ui.text(this, "Your numbers", 22f, Ui.INK, bold = true), Ui.gap(this, 32))
+        col.addView(Ui.text(this, "Averages by club from swings you've measured (open a swing, tap Measure swing).", 14f, Ui.MUTED), Ui.gap(this, 4))
+        stats = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(stats, Ui.gap(this, 8))
+
         col.addView(Ui.text(this, "Your swings", 22f, Ui.INK, bold = true), Ui.gap(this, 32))
         col.addView(Ui.text(this, "Tap to watch. Press and hold to delete.", 14f, Ui.MUTED), Ui.gap(this, 4))
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -76,7 +82,29 @@ class MainActivity : AppCompatActivity() {
         refreshList()
     }
 
+    private fun refreshStats() {
+        stats.removeAllViews()
+        val shots = Sessions.shots(this)
+        if (shots.isEmpty()) {
+            stats.addView(Ui.text(this, "No measured swings yet.", 15f, Ui.MUTED))
+            return
+        }
+        val order = listOf("Driver", "3-wood", "5-wood", "Hybrid", "3-iron", "4-iron", "5-iron", "6-iron",
+            "7-iron", "8-iron", "9-iron", "PW", "Gap wedge", "Sand wedge", "Lob wedge")
+        val byClub = shots.groupBy { it.club }.toSortedMap(compareBy { order.indexOf(it).let { i -> if (i < 0) 99 else i } })
+        fun avg(v: List<Double>): String = v.filter { !it.isNaN() }.let { if (it.isEmpty()) "—" else it.average().toInt().toString() }
+        for ((club, group) in byClub) {
+            val carries = group.map { it.carry }.filter { !it.isNaN() }
+            val best = if (carries.isEmpty()) "—" else carries.max().toInt().toString()
+            val line = "$club  ·  ${group.size} shot${if (group.size == 1) "" else "s"}\n" +
+                "Club ${avg(group.map { it.clubMph })} mph  ·  Ball ${avg(group.map { it.ballMph })} mph  ·  " +
+                "Carry ${avg(carries)} yd (best $best, est.)"
+            stats.addView(Ui.text(this, line, 15f, Ui.INK), Ui.gap(this, 8))
+        }
+    }
+
     private fun refreshList() {
+        refreshStats()
         list.removeAllViews()
         val sessions = Sessions.list(this)
         if (sessions.isEmpty()) {

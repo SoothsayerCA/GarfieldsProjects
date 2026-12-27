@@ -20,6 +20,7 @@ button:focus-visible,label.btn:focus-within,input:focus-visible,select:focus-vis
 button[aria-pressed=true],.primary{background:var(--green);color:var(--on);border-color:var(--green)}
 button:disabled{opacity:.4;cursor:default}
 select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 8px}
+[hidden]{display:none!important}
 .appmode .ch label,.appmode .help,.appmode .top p{display:none}
 .appmode .empty{pointer-events:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -78,7 +79,44 @@ select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px
 .sync .primary{font-weight:600}
 #msg{color:var(--mut);font-size:15px;flex:1 1 240px}
 </style>
-<div class="sync"><button id="auto" class="primary" disabled>Auto-sync by impact sound</button><span id="msg" role="status">Add both clips to start.</span></div>
+<div class="sync"><button id="auto" class="primary" disabled>Auto-sync by impact sound</button><button id="mbtn" aria-pressed="false" disabled>Measure swing</button><span id="msg" role="status">Add both clips to start.</span></div>
+
+<style>
+.meas{margin:0 max(2vw,8px) 12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:grid;gap:10px}
+.meas[hidden]{display:none}
+.mh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.mh h2{font-size:20px;font-weight:600;margin-right:auto}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.steps li{display:flex;gap:8px;align-items:baseline;font-size:15px;color:var(--mut);padding:4px 8px;border-radius:8px}
+.steps li b{width:1.4em;flex:none;text-align:center}
+.steps li.now{background:color-mix(in srgb,var(--green) 14%,transparent);color:var(--ink);font-weight:600}
+.steps li.done{color:var(--ink)}
+.steps li span.v{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hint{font-size:16px;margin:0}
+.hint.warn{color:var(--flag)}
+.mrow{display:flex;flex-wrap:wrap;gap:6px}
+.mrow button{min-height:40px;font-size:14px;flex:none}
+.res{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}
+.tile{border:1px solid var(--line);border-radius:12px;padding:8px 10px;display:grid;gap:0}
+.tile .k{font-size:13px;color:var(--mut)}
+.tile .n{font-family:Archivo,system-ui,sans-serif;font-size:clamp(24px,6vw,32px);font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tile .n small{font-size:14px;font-weight:600;margin-left:2px}
+.tile .q{font-size:12px;color:var(--mut)}
+.tile.est .n{color:var(--mut)}
+.mnote{font-size:13px;color:var(--mut);margin:0}
+.measuring #cA{pointer-events:auto;cursor:crosshair;touch-action:none}
+.measuring .clips{grid-template-columns:minmax(0,1fr)}.measuring #sB-wrap{display:none}
+</style>
+<section class="meas" id="meas" hidden aria-label="Measure swing">
+ <div class="mh"><h2>Measure swing</h2>
+  <label class="lab" for="club" style="font-size:14px;color:var(--mut)">Club</label>
+  <select id="club"></select></div>
+ <ol class="steps" id="steps"></ol>
+ <p class="hint" id="hint" role="status"></p>
+ <div class="mrow"><button id="mundo">Undo tap</button><button id="mskip">Skip clubhead</button><button id="mreset">Start over</button><button id="mcopy">Copy results</button></div>
+ <div class="res" id="res"></div>
+ <p class="mnote">Club speed, ball speed and launch angle are measured from the face-on video, using the ball (1.68 in wide) as the ruler. Carry and peak height are estimates from a flight model using typical tour spin for the club; your real spin may differ. For best results record at 240 fps with the camera square to the target line.</p>
+</section>
 
 <style>
 .bar{position:sticky;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);padding:10px max(2vw,8px) 12px;display:grid;gap:8px;box-shadow:0 -6px 18px rgb(0 0 0/.08)}
@@ -124,8 +162,9 @@ select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px
 <script>
 {
 const $=s=>document.querySelector(s);
+const APP=new URLSearchParams(location.search).get('app')==='1';
 const SNAP=[24,25,30,48,50,60,90,100,120,240,480];
-const mk=k=>({pending:null,k,name:k==='A'?'the face-on clip':'the down-the-line clip',v:$('#v'+k),cv:$('#c'+k),st:$('#s'+k),wrap:$('#s'+k+'-wrap'),im:$('#i'+k),rs:$('#r'+k),file:null,url:null,impact:0,set:false,fps:30,auto:true,lines:[],tmp:null,busy:false});
+const mk=k=>({pending:null,forceFps:null,k,name:k==='A'?'the face-on clip':'the down-the-line clip',v:$('#v'+k),cv:$('#c'+k),st:$('#s'+k),wrap:$('#s'+k+'-wrap'),im:$('#i'+k),rs:$('#r'+k),file:null,url:null,impact:0,set:false,fps:30,auto:true,lines:[],tmp:null,busy:false});
 const A=mk('A'),B=mk('B'),C=[A,B];
 const S={rate:0.25,loop:false,draw:false,playing:false,t:0,last:null,userLay:false};
 function setLay(on){$('#app').classList.toggle('stacked',on);$('#lay').setAttribute('aria-pressed',on);C.forEach(resize)}
@@ -222,15 +261,19 @@ function load(c,f){
   c.wrap.classList.add('has');c.st.classList.add('has');
   c.v.src=c.url;msg('Loading '+f.name+'…');ui();
 }
+function trackFrame(c){if(!('requestVideoFrameCallback' in c.v))return;const cb=(now,md)=>{c.shownT=md.mediaTime;c.v.requestVideoFrameCallback(cb)};c.v.requestVideoFrameCallback(cb)}
 for(const c of C){
+  trackFrame(c);
   $('#f'+c.k).addEventListener('change',e=>{load(c,e.target.files[0]);e.target.value=''});
   c.v.addEventListener('loadedmetadata',async()=>{
-    if(c.auto)c.fps=await detectFps(c);
+    if(c.forceFps){c.fps=c.forceFps;c.auto=false;if([...c.rs.options].some(o=>o.value==String(c.forceFps)))c.rs.value=String(c.forceFps)}
+    else if(c.auto)c.fps=await detectFps(c);
     if(c.pending!=null){c.impact=c.pending;c.set=true;c.pending=null}
     c.busy=false;resize(c);S.t=0;seekAll(0);
+    if(c===A)M.onClipA();
     if(!S.userLay){const L=live();setLay(L.length>0&&L.every(x=>x.v.videoWidth>x.v.videoHeight))}
     const both=A.file&&B.file&&!A.busy&&!B.busy;
-    msg(both&&A.set&&B.set?'Lined up using the phones\' clocks. Tap Auto-sync to fine-tune by the impact sound.':both?'Both clips loaded. Tap Auto-sync, or set impact on each clip by hand.':'Clip loaded. Add the other angle too.');
+    msg(both&&A.set&&B.set?'Lined up using the phones\' clocks. Tap Auto-sync to fine-tune by the impact sound, or Measure swing.':both?'Both clips loaded. Tap Auto-sync, or set impact on each clip by hand.':APP?'Clip loaded.':'Clip loaded. Add the other angle too.');
   });
   c.v.addEventListener('error',()=>{c.busy=false;c.file=null;c.wrap.classList.remove('has');c.st.classList.remove('has');msg("That video couldn't be opened in this browser. Try a clip recorded with the phone's regular camera app.");ui()});
   c.rs.addEventListener('change',async()=>{
@@ -319,6 +362,7 @@ function paint(c){
     g.strokeStyle='rgba(0,0,0,.55)';g.lineWidth=5;g.beginPath();g.moveTo(p[0],p[1]);g.lineTo(p[2],p[3]);g.stroke();
     g.strokeStyle='#ffe14d';g.lineWidth=2.5;g.beginPath();g.moveTo(p[0],p[1]);g.lineTo(p[2],p[3]);g.stroke();
   }
+  if(c===A)M.paint(g,R);
 }
 function pt(c,ev){const b=c.cv.getBoundingClientRect(),R=rect(c);return{x:(ev.clientX-b.left-R.x)/R.w,y:(ev.clientY-b.top-R.y)/R.h}}
 for(const c of C){
@@ -329,6 +373,186 @@ for(const c of C){
 }
 const ro=new ResizeObserver(()=>C.forEach(resize));C.forEach(c=>ro.observe(c.st));
 
+/* ---------- Launch monitor: tap-to-measure on the face-on clip ---------- */
+// Flight model fitted to Trackman tour averages (driver, 3-wood, 8-iron, 9-iron, PW; PGA and LPGA): within ~5 yd when spin is known.
+const FLIGHT={a:0.1909,b:0.3072,c:0.0405,d:1.0012,tau:40.81,clmax:0.45};
+// Typical spin by club (Trackman PGA Tour averages). Wedges past PW use the PW value.
+const SPIN=[['Driver',2686],['3-wood',3655],['5-wood',4350],['Hybrid',4437],['3-iron',4630],['4-iron',4836],['5-iron',5361],['6-iron',6231],['7-iron',7097],['8-iron',7998],['9-iron',8647],['PW',9304],['Gap wedge',9304],['Sand wedge',9304],['Lob wedge',9304]];
+const BALL_IN=1.68, MPH=0.0568182;
+function flight(mph,deg,rpm){
+  const R=0.021335,Mb=0.04593,Ar=Math.PI*R*R,RHO=1.194,G=9.81,P=FLIGHT,dt=0.005,w0=rpm*2*Math.PI/60;
+  const v0=mph*0.44704,th=deg*Math.PI/180;
+  let x=0,y=0,vx=v0*Math.cos(th),vy=v0*Math.sin(th),t=0,top=0;
+  const acc=(vx,vy,t)=>{const v=Math.hypot(vx,vy)||1e-6,w=w0*Math.exp(-t/P.tau),S=R*w/v,cd=P.a+P.b*S,cl=Math.min(P.c+P.d*S,P.clmax),k=0.5*RHO*Ar*v/Mb;return[-k*cd*vx-k*cl*vy,-k*cd*vy+k*cl*vx-G]};
+  for(let i=0;i<6000;i++){
+    const k1=acc(vx,vy,t),k2=acc(vx+k1[0]*dt/2,vy+k1[1]*dt/2,t+dt/2),k3=acc(vx+k2[0]*dt/2,vy+k2[1]*dt/2,t+dt/2),k4=acc(vx+k3[0]*dt,vy+k3[1]*dt,t+dt);
+    const nvx=vx+dt/6*(k1[0]+2*k2[0]+2*k3[0]+k4[0]),nvy=vy+dt/6*(k1[1]+2*k2[1]+2*k3[1]+k4[1]);
+    const nx=x+dt*(vx+nvx)/2,ny=y+dt*(vy+nvy)/2;
+    if(ny<0&&t>0.1){const f=y/(y-ny);return{carry:(x+f*(nx-x))/0.9144,apex:top/0.9144}}
+    x=nx;y=ny;vx=nvx;vy=nvy;t+=dt;top=Math.max(top,y);
+  }
+  return null;
+}
+window.__flight=flight;
+
+const M={
+  on:false,club:'Driver',edge:[],pts:{},res:null,
+  STEPS:[
+    {k:'ball',t:'Ball at address',h:'Go to a frame before the club reaches the ball, then tap the center of the ball.'},
+    {k:'b1',t:'Ball in flight',h:'Step forward to the first frame where the ball has clearly left the tee, then tap the ball.'},
+    {k:'b2',t:'Ball, a few frames later',h:'Step forward 2 to 4 frames and tap the ball again.'},
+    {k:'c1',t:'Clubhead before impact',h:'Go back to about 2 frames before impact and tap the middle of the clubhead.',club:true},
+    {k:'c2',t:'Clubhead, next frame',h:'Step forward 1 frame (still before impact) and tap the clubhead again.',club:true},
+  ],
+  cur(){return this.STEPS.find(s=>!this.pts[s.k]&&!(s.club&&this.skipClub))},
+  onClipA(){$('#mbtn').disabled=!ok(A);if(this.restore){const r=this.restore;this.restore=null;this.load(r)}this.render()},
+  toggle(force){
+    this.on=force==null?!this.on:force;
+    $('#meas').hidden=!this.on;$('#mbtn').setAttribute('aria-pressed',this.on);
+    $('#app').classList.toggle('measuring',this.on);
+    if(this.on){pause();if(S.draw)$('#draw').click();this.render();requestAnimationFrame(()=>$('#sA-wrap').scrollIntoView({block:'start'}))}
+    paint(A);
+  },
+  frameT(){const t=A.shownT!=null&&Math.abs(A.shownT-A.v.currentTime)<2/A.fps?A.shownT:Math.floor(A.v.currentTime*A.fps+1e-3)/A.fps;return Math.round(t*A.fps)/A.fps},
+  vidPt(ev){const b=A.cv.getBoundingClientRect(),R=rect(A);return{x:(ev.clientX-b.left-R.x)/R.w*A.v.videoWidth,y:(ev.clientY-b.top-R.y)/R.h*A.v.videoHeight}},
+  tap(ev){
+    if(!this.on||!ok(A))return;
+    const s=this.cur();if(!s){this.hint('All taps done. Tap Start over to measure again.');return}
+    const p=this.vidPt(ev),t=this.frameT();
+    if(p.x<0||p.y<0||p.x>A.v.videoWidth||p.y>A.v.videoHeight)return;
+    if(s.k==='ball'){
+      if(this.edge.length||this.edgeMode){
+        this.edge.push(p);
+        if(this.edge.length<2){this.hint('Now tap the right edge of the ball.');return}
+        const[a,b]=this.edge;this.edge=[];this.edgeMode=false;
+        const d=Math.hypot(b.x-a.x,b.y-a.y);if(d<4){this.hint('Those taps were too close together. Tap the left edge of the ball again.',1);this.edgeMode=true;return}
+        this.pts.ball={x:(a.x+b.x)/2,y:(a.y+b.y)/2,t,d};
+      }else{
+        const blob=findBlob(A,p.x,p.y);
+        if(!blob||blob.w/blob.h>1.7||blob.h/blob.w>1.7){this.edgeMode=true;this.hint("Couldn't outline the ball automatically. Tap its left edge, then its right edge.",1);return}
+        this.pts.ball={x:blob.cx,y:blob.cy,t,d:blob.d};
+      }
+    }else if(s.k==='b1'||s.k==='b2'){
+      const blob=findBlob(A,p.x,p.y),ball=this.pts.ball;
+      const use=blob&&ball&&blob.area<ball.d*ball.d*6;
+      const q=use?{x:blob.cx,y:blob.cy,t}:{x:p.x,y:p.y,t};
+      if(s.k==='b2'&&q.t<=this.pts.b1.t){this.hint('That is the same frame as the last tap. Step forward a few frames first.',1);return}
+      this.pts[s.k]=q;
+    }else{
+      if(s.k==='c2'&&t<=this.pts.c1.t){this.hint('That is the same frame as the last tap. Step forward 1 frame first.',1);return}
+      this.pts[s.k]={x:p.x,y:p.y,t};
+    }
+    this.compute();this.render();this.save();paint(A);
+  },
+  compute(){
+    const P=this.pts,b=P.ball;this.res=null;if(!b||!P.b1||!P.b2)return;
+    const pxIn=b.d/BALL_IN;
+    const seg=(p,q)=>{const dt=q.t-p.t;return{mph:Math.hypot(q.x-p.x,q.y-p.y)/pxIn/dt*MPH,deg:Math.atan2(-(q.y-p.y),Math.abs(q.x-p.x))*180/Math.PI,dt}};
+    const ball=seg(P.b1,P.b2);
+    const club=P.c1&&P.c2?seg(P.c1,P.c2):null;
+    const spin=(SPIN.find(s=>s[0]===this.club)||SPIN[0])[1];
+    const fl=ball.mph>5&&ball.deg>-5?flight(ball.mph,Math.max(ball.deg,0),spin):null;
+    this.res={club:this.club,ballMph:ball.mph,launch:ball.deg,clubMph:club?club.mph:null,smash:club?ball.mph/club.mph:null,carry:fl?fl.carry:null,apex:fl?fl.apex:null,spin,fps:A.fps};
+  },
+  render(){
+    const L=$('#steps');const s=this.cur(),P=this.pts;
+    L.innerHTML=this.STEPS.map((st,i)=>{const done=!!P[st.k],skip=st.club&&this.skipClub;const val=st.k==='ball'&&P.ball?Math.round(P.ball.d)+' px wide':done?'at '+P[st.k].t.toFixed(3)+' s':skip?'skipped':'';
+      return'<li class="'+(s===st?'now':done?'done':'')+'"><b>'+(done?'✓':skip?'–':i+1)+'</b>'+st.t+'<span class="v">'+val+'</span></li>'}).join('');
+    if(!ok(A))this.hint('Load the face-on clip first.');
+    else if(this.edgeMode){}
+    else if(s)this.hint((A.fps<120&&s.k==='ball'?'This clip is '+A.fps+' fps, so numbers will be rough; 240 fps works best. ':'')+s.h);
+    else this.hint('Done. Change the club to update the carry estimate, or Start over to measure again.');
+    $('#mskip').hidden=!!this.skipClub||!(P.b2);
+    $('#mcopy').disabled=!this.res;
+    const r=this.res,f=(v,d)=>v==null||!isFinite(v)?'—':v.toFixed(d);
+    const warn=r&&(r.ballMph>230||r.ballMph<10||(r.smash&&(r.smash<0.9||r.smash>1.65)));
+    $('#res').innerHTML=r?[
+      ['Club speed',f(r.clubMph,0),'mph','measured',0],['Ball speed',f(r.ballMph,0),'mph','measured',0],['Smash factor',f(r.smash,2),'','calculated',0],
+      ['Launch angle',f(r.launch,1),'°','measured',0],['Carry',f(r.carry,0),'yd','estimate',1],['Peak height',f(r.apex,0),'yd','estimate',1]
+    ].map(([k,n,u,q,e])=>'<div class="tile'+(e?' est':'')+'"><span class="k">'+k+'</span><span class="n">'+n+(n!=='—'&&u?'<small>'+u+'</small>':'')+'</span><span class="q">'+q+'</span></div>').join('')
+      +(warn?'<p class="hint warn" style="grid-column:1/-1">These numbers look unusual. Check that each tap is on the right object and frame.</p>':''):'';
+  },
+  hint(t,warn){const h=$('#hint');h.textContent=t;h.classList.toggle('warn',!!warn)},
+  undo(){
+    if(this.edge.length){this.edge=[];this.render();return}
+    const order=this.STEPS.map(s=>s.k).filter(k=>this.pts[k]);const last=order.pop();
+    if(this.skipClub&&!this.pts.c1){this.skipClub=false}
+    else if(last)delete this.pts[last];
+    this.edgeMode=false;this.compute();this.render();this.save();paint(A);
+  },
+  reset(){this.pts={};this.edge=[];this.edgeMode=false;this.skipClub=false;this.res=null;this.render();this.save();paint(A)},
+  data(){return{club:this.club,pts:this.pts,skipClub:!!this.skipClub,res:this.res,w:A.v.videoWidth,h:A.v.videoHeight}},
+  save(){try{window.SwingSyncApp&&window.SwingSyncApp.saveResult(JSON.stringify(this.data()))}catch(e){}},
+  load(d){if(!d||!d.pts)return;this.pts=d.pts;this.skipClub=!!d.skipClub;if(d.club){this.club=d.club;$('#club').value=d.club}this.compute();this.render();paint(A)},
+  paint(g,R){
+    const P=this.pts;if(!A.v.videoWidth||!Object.keys(P).length)return;
+    const sx=R.w/A.v.videoWidth,X=p=>R.x+p.x*sx,Y=p=>R.y+p.y*sx;
+    g.lineWidth=2;
+    if(P.ball){g.strokeStyle='#4de1ff';g.beginPath();g.arc(X(P.ball),Y(P.ball),Math.max(4,P.ball.d*sx/2),0,7);g.stroke()}
+    const dot=(p,col)=>{g.fillStyle=col;g.strokeStyle='rgba(0,0,0,.6)';g.beginPath();g.arc(X(p),Y(p),5,0,7);g.fill();g.stroke()};
+    const ray=(p,q,col)=>{const dx=X(q)-X(p),dy=Y(q)-Y(p),n=Math.hypot(dx,dy)||1,L=Math.max(n,R.w*0.25);g.strokeStyle=col;g.setLineDash([6,5]);g.beginPath();g.moveTo(X(p),Y(p));g.lineTo(X(p)+dx/n*L,Y(p)+dy/n*L);g.stroke();g.setLineDash([])};
+    if(P.b1&&P.b2)ray(P.b1,P.b2,'#4de1ff');
+    if(P.c1&&P.c2)ray(P.c1,P.c2,'#ff8a4d');
+    for(const k of['b1','b2'])if(P[k])dot(P[k],'#4de1ff');
+    for(const k of['c1','c2'])if(P[k])dot(P[k],'#ff8a4d');
+    for(const p of this.edge)dot(p,'#fff');
+  },
+  text(){const r=this.res;if(!r)return'';const f=(v,d,u)=>v==null?'—':v.toFixed(d)+u;
+    return['Swing Sync · '+r.club,'Club speed: '+f(r.clubMph,0,' mph'),'Ball speed: '+f(r.ballMph,0,' mph'),'Smash factor: '+f(r.smash,2,''),'Launch angle: '+f(r.launch,1,'°'),'Carry (est.): '+f(r.carry,0,' yd'),'Peak height (est.): '+f(r.apex,0,' yd')].join('\n')}
+};
+window.__M=M;
+
+// Outline a bright ball around a tap: grow the bright region and return its centre and width (video pixels).
+function findBlob(c,x,y){
+  try{
+    const vw=c.v.videoWidth,vh=c.v.videoHeight,half=Math.round(Math.max(vw,vh)*0.06),S2=half*2;
+    const cv=findBlob.cv||(findBlob.cv=document.createElement('canvas'));cv.width=S2;cv.height=S2;
+    const g=cv.getContext('2d',{willReadFrequently:true});g.fillStyle='#000';g.fillRect(0,0,S2,S2);
+    g.drawImage(c.v,x-half,y-half,S2,S2,0,0,S2,S2);
+    const D=g.getImageData(0,0,S2,S2).data,L=i=>0.299*D[i]+0.587*D[i+1]+0.114*D[i+2];
+    let sx0=half,sy0=half,ref=-1;
+    for(let j=-5;j<=5;j++)for(let i=-5;i<=5;i++){const l=L(((half+j)*S2+half+i)*4);if(l>ref){ref=l;sx0=half+i;sy0=half+j}}
+    if(ref<80)return null;
+    const thr=Math.max(70,ref*0.72),seen=new Uint8Array(S2*S2),q=[sy0*S2+sx0];seen[q[0]]=1;
+    let n=0,sx=0,sy=0,x0=S2,x1=0,y0=S2,y1=0;
+    while(q.length){const p=q.pop(),px=p%S2,py=(p/S2)|0;n++;sx+=px;sy+=py;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+      if(n>S2*S2*0.35)return null;
+      for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=px+dx,ny=py+dy;if(nx<0||ny<0||nx>=S2||ny>=S2)continue;const k=ny*S2+nx;if(seen[k])continue;seen[k]=1;if(L(k*4)>=thr)q.push(k)}}
+    if(n<10||x0===0||y0===0||x1===S2-1||y1===S2-1)return null;
+    return{cx:x-half+sx/n,cy:y-half+sy/n,d:2*Math.sqrt(n/Math.PI),w:x1-x0+1,h:y1-y0+1,area:n};
+  }catch(e){return null}
+}
+
+$('#club').innerHTML=SPIN.map(s=>'<option>'+s[0]+'</option>').join('');
+$('#club').addEventListener('change',e=>{M.club=e.target.value;M.compute();M.render();M.save()});
+$('#mbtn').onclick=()=>M.toggle();
+$('#mundo').onclick=()=>M.undo();
+$('#mreset').onclick=()=>M.reset();
+$('#mskip').onclick=()=>{M.skipClub=true;M.compute();M.render();M.save()};
+$('#mcopy').onclick=async()=>{try{await navigator.clipboard.writeText(M.text());M.hint('Results copied.')}catch(e){M.hint("Couldn't copy here.",1)}};
+A.cv.addEventListener('pointerup',ev=>{if(M.on&&!S.draw)M.tap(ev)});
+M.render();
+if(APP){
+  const P=new URLSearchParams(location.search);
+  document.body.classList.add('appmode');
+  for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
+  try{const saved=window.SwingSyncApp&&window.SwingSyncApp.loadResult();if(saved)M.restore=JSON.parse(saved)}catch(e){}
+  (async()=>{
+    msg('Loading clips…');
+    const plan=[[A,P.get('a'),P.get('ia'),P.get('fa'),'face-on.mp4'],[B,P.get('b'),P.get('ib'),P.get('fb'),'down-the-line.mp4']];
+    for(const [c,u,imp,fps,nm] of plan){
+      if(!u){c.st.querySelector('.empty span').innerHTML='<b>No clip</b>';continue}
+      try{
+        const r=await fetch(u);if(!r.ok)throw new Error(r.status);
+        const bl=await r.blob();
+        c.pending=imp!=null?+imp:null;
+        c.forceFps=fps?+fps:null;
+        load(c,new File([bl],nm,{type:'video/mp4'}));
+      }catch(err){msg("Couldn't load "+c.name+'.')}
+    }
+  })();
+}
+
 document.addEventListener('keydown',e=>{
   if(e.target.matches('input,select'))return;
   if(e.key===' '){e.preventDefault();if(live().length)(S.playing?pause():play())}
@@ -336,24 +560,6 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='ArrowRight'&&live().length)frame(1);
 });
 ui();
-const P=new URLSearchParams(location.search);
-if(P.get('app')){
-  document.body.classList.add('appmode');
-  for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
-  (async()=>{
-    msg('Loading clips…');
-    const plan=[[A,P.get('a'),P.get('ia'),'face-on.mp4'],[B,P.get('b'),P.get('ib'),'down-the-line.mp4']];
-    for(const [c,u,imp,nm] of plan){
-      if(!u){c.st.querySelector('.empty span').innerHTML='<b>No clip</b>';continue}
-      try{
-        const r=await fetch(u);if(!r.ok)throw new Error(r.status);
-        const bl=await r.blob();
-        c.pending=imp!=null?+imp:null;
-        load(c,new File([bl],nm,{type:'video/mp4'}));
-      }catch(err){msg("Couldn't load "+c.name+'.')}
-    }
-  })();
-}
 }
 </script>
 </body></html>

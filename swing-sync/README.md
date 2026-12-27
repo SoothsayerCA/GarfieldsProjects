@@ -16,6 +16,11 @@ Record your golf swing from two Android phones at once, then watch both angles s
 4. Wait for "Clocks synced", tap **Record**, swing, tap **Stop**.
 5. The second phone sends its clip over automatically. Tap **Watch this swing**.
 6. In the player, tap **Auto-sync by impact sound** to fine-tune, then use ¼× / ⅛×, frame steps, Loop swing and Draw lines.
+7. Tap **Measure swing**, pick the club, and follow the five taps (ball at address, ball twice in flight, clubhead twice before impact). You get club speed, ball speed, smash factor and launch angle (measured) plus carry and peak height (estimated). Results are saved with the swing and averaged by club on the home screen.
+
+## 240 fps
+
+On phones that offer high-speed video to apps (Pixels do), the main camera records at 240 fps by default for measuring. High-speed clips have no sound; tap the fps button on the camera screen to switch to 60 fps with sound.
 
 Bluetooth, Wi-Fi and Location need to be on for the phones to find each other. No internet is needed.
 
@@ -23,7 +28,8 @@ Bluetooth, Wi-Fi and Location need to be on for the phones to find each other. N
 
 - Pairing and file transfer: Google Nearby Connections (Bluetooth to find, direct Wi-Fi to transfer).
 - Sync: the main phone measures the clock difference with ping/pong messages and tells both phones to start at the same moment. The player then lines the clips up from their recorded start times; the impact sound can refine it.
-- Recording: CameraX at 1080p, 60 fps where the phone supports it, else 30 fps.
+- Recording: CameraX 1.5. Main phone: 240 fps high-speed where available, else 60/30 fps. Second phone: 60/30 fps.
+- Measuring: taps on the face-on clip; the ball (1.68 in) sets the scale; frame times give speeds. Carry uses a drag/lift flight model fitted to Trackman tour averages (within ~5 yd when spin is known), with typical tour spin per club.
 - Playback: `app/src/main/assets/player.html`, shown in a WebView.
 
 ## Build

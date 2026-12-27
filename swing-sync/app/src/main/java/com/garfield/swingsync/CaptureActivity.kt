@@ -35,6 +35,8 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.camera.core.*
+import androidx.camera.video.*
 import androidx.core.content.ContextCompat
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
@@ -88,6 +90,11 @@ class CaptureActivity : AppCompatActivity() {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var fps = 30
+    private var provider: ProcessCameraProvider? = null
+    private var highSpeed = false
+    private var highSpeedAvailable = false
+    private var wantHighSpeed = true
+    private var fpsBtn: Button? = null
     private var orientationListener: OrientationEventListener? = null
 
     private var peerId: String? = null
@@ -177,6 +184,10 @@ class CaptureActivity : AppCompatActivity() {
         devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         panel.addView(devices, Ui.gap(this, 4))
         if (isMain) {
+            val fb = Ui.button(this, "Checking for 240 fps…", Ui.INK) { toggleHighSpeed() }
+            fb.textSize = 14f
+            panel.addView(fb, Ui.gap(this, 8))
+            fpsBtn = fb
             val rb = Ui.button(this, "Record", Ui.RED) { onRecordTapped() }
             panel.addView(rb, Ui.gap(this, 10))
             recBtn = rb
@@ -197,38 +208,97 @@ class CaptureActivity : AppCompatActivity() {
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
-            val provider = try { future.get() } catch (e: Exception) {
+            val p = try { future.get() } catch (e: Exception) {
                 setStatus("Couldn't open the camera: ${e.message}")
                 return@addListener
             }
-            val preview = Preview.Builder().build()
-            preview.setSurfaceProvider(previewView.surfaceProvider)
-            val selector = CameraSelector.DEFAULT_BACK_CAMERA
-
-            val can60 = try {
-                val info = selector.filter(provider.availableCameraInfos).firstOrNull()
-                info?.supportedFrameRateRanges?.any { it.lower == 60 && it.upper == 60 } ?: false
-            } catch (e: Exception) { false }
-
-            fun bind(target60: Boolean): Boolean = try {
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(
-                        QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
-                    )
-                    .build()
-                val builder = VideoCapture.Builder(recorder)
-                if (target60) builder.setTargetFrameRate(Range(60, 60))
-                val vc = builder.build()
-                provider.unbindAll()
-                provider.bindToLifecycle(this, selector, preview, vc)
-                videoCapture = vc
-                fps = if (target60) 60 else 30
-                true
-            } catch (e: Exception) { false }
-
-            val ok = (can60 && bind(true)) || bind(false)
-            if (!ok) setStatus("Couldn't open the camera. Close other camera apps and try again.")
+            provider = p
+            bindCamera()
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** Main phone: try 240 fps high-speed first (if wanted), else normal 60/30 fps with sound. */
+    private fun bindCamera() {
+        val p = provider ?: return
+        val selector = CameraSelector.DEFAULT_BACK_CAMERA
+        val preview = Preview.Builder().build()
+        preview.setSurfaceProvider(previewView.surfaceProvider)
+
+        if (isMain && wantHighSpeed && bindHighSpeed(p, selector, preview)) {
+            updateFpsButton()
+            return
+        }
+        highSpeed = false
+
+        val can60 = try {
+            val info = selector.filter(p.availableCameraInfos).firstOrNull()
+            info?.supportedFrameRateRanges?.any { it.lower == 60 && it.upper == 60 } ?: false
+        } catch (e: Exception) { false }
+
+        fun bind(target60: Boolean): Boolean = try {
+            val recorder = Recorder.Builder()
+                .setQualitySelector(
+                    QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+                )
+                .build()
+            val builder = VideoCapture.Builder(recorder)
+            if (target60) builder.setTargetFrameRate(Range(60, 60))
+            val vc = builder.build()
+            p.unbindAll()
+            p.bindToLifecycle(this, selector, preview, vc)
+            videoCapture = vc
+            fps = if (target60) 60 else 30
+            true
+        } catch (e: Exception) { false }
+
+        val ok = (can60 && bind(true)) || bind(false)
+        if (!ok) setStatus("Couldn't open the camera. Close other camera apps and try again.")
+        updateFpsButton()
+    }
+
+    @kotlin.OptIn(ExperimentalSessionConfig::class, ExperimentalHighSpeedVideo::class)
+    private fun bindHighSpeed(p: ProcessCameraProvider, selector: CameraSelector, preview: Preview): Boolean {
+        try {
+            val info = p.getCameraInfo(selector)
+            val caps = Recorder.getHighSpeedVideoCapabilities(info) ?: return false
+            val qualities = caps.getSupportedQualities(DynamicRange.SDR)
+            if (qualities.isEmpty()) return false
+            highSpeedAvailable = true
+            val q = if (qualities.contains(Quality.FHD)) Quality.FHD else qualities.first()
+            val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(q)).build()
+            val vc = VideoCapture.withOutput(recorder)
+            val builder = HighSpeedVideoSessionConfig.Builder(vc).setPreview(preview)
+            val ranges = info.getSupportedFrameRateRanges(builder.build())
+            val best = ranges.filter { it.lower == it.upper }.maxByOrNull { it.upper }
+                ?: ranges.maxByOrNull { it.upper }
+                ?: return false
+            builder.setFrameRateRange(best)
+            p.unbindAll()
+            p.bindToLifecycle(this, selector, builder.build())
+            videoCapture = vc
+            fps = best.upper
+            highSpeed = true
+            return true
+        } catch (e: Exception) {
+            highSpeed = false
+            return false
+        }
+    }
+
+    private fun toggleHighSpeed() {
+        if (isRecording || pendingStart != null) { toast("Stop recording first."); return }
+        if (!highSpeedAvailable && !highSpeed) { toast("This phone's camera doesn't offer 240 fps to apps."); return }
+        wantHighSpeed = !wantHighSpeed
+        bindCamera()
+    }
+
+    private fun updateFpsButton() {
+        val b = fpsBtn ?: return
+        b.text = when {
+            highSpeed -> "$fps fps slow motion (no sound) · tap for 60 fps"
+            highSpeedAvailable -> "$fps fps with sound · tap for 240 fps"
+            else -> "$fps fps (240 fps not available on this phone)"
+        }
     }
 
     private fun scheduleStart(atNs: Long, name: String, fileName: String) {
@@ -248,6 +318,7 @@ class CaptureActivity : AppCompatActivity() {
         var pending = vc.output.prepareRecording(this, opts)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+            && !highSpeed
         ) pending = pending.withAudioEnabled()
         isRecording = true
         recording = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev, name, file) }
@@ -257,10 +328,11 @@ class CaptureActivity : AppCompatActivity() {
         when (ev) {
             is VideoRecordEvent.Start -> {
                 localStartNs = SystemClock.elapsedRealtimeNanos()
-                setStatus("● Recording at $fps fps")
+                setStatus("● Recording at $fps fps" + if (highSpeed) " (slow motion, no sound)" else "")
                 if (isMain) Sessions.writeMeta(Sessions.dir(this, name)) {
                     it.put("aStart", localStartNs)
                     it.put("fpsA", fps)
+                    it.put("highSpeedA", highSpeed)
                 }
             }
             is VideoRecordEvent.Finalize -> {

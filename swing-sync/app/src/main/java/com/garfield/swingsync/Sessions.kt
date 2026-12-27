@@ -40,7 +40,27 @@ object Sessions {
             a -> "face-on only"
             else -> "down-the-line only"
         }
-        return "$date  ·  $angles"
+        val res = readMeta(dir).optJSONObject("result")?.optJSONObject("res")
+        val shot = if (res != null) {
+            val club = res.optString("club", "")
+            val carry = res.optDouble("carry", Double.NaN)
+            if (!carry.isNaN()) "\n$club · ${carry.toInt()} yd carry (est.)" else "\n$club"
+        } else ""
+        return "$date  ·  $angles$shot"
+    }
+
+    /** One measured shot, read from a session's meta.json. */
+    data class Shot(val club: String, val clubMph: Double, val ballMph: Double, val launch: Double, val carry: Double)
+
+    fun shots(c: Context): List<Shot> = list(c).mapNotNull { d ->
+        val r = readMeta(d).optJSONObject("result")?.optJSONObject("res") ?: return@mapNotNull null
+        Shot(
+            r.optString("club", "?"),
+            r.optDouble("clubMph", Double.NaN),
+            r.optDouble("ballMph", Double.NaN),
+            r.optDouble("launch", Double.NaN),
+            r.optDouble("carry", Double.NaN)
+        )
     }
 
     fun readMeta(dir: File): JSONObject =

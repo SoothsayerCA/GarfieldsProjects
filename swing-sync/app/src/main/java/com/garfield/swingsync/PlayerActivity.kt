@@ -6,10 +6,12 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
@@ -44,6 +46,7 @@ class PlayerActivity : AppCompatActivity() {
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.allowFileAccess = false
+        web.addJavascriptInterface(Bridge(dir), "SwingSyncApp")
         web.webViewClient = object : WebViewClientCompat() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 loader.shouldInterceptRequest(request.url)
@@ -65,8 +68,26 @@ class PlayerActivity : AppCompatActivity() {
             q.append("&ib=").append(String.format(Locale.US, "%.4f", ib))
         }
 
+        if (hasA && meta.has("fpsA")) q.append("&fa=").append(meta.optInt("fpsA"))
+        if (hasB && meta.has("fpsB")) q.append("&fb=").append(meta.optInt("fpsB"))
+
         setContentView(web)
         web.loadUrl("https://appassets.androidplatform.net/assets/player.html?$q")
+    }
+
+    /** Lets the player save and reload this swing's measurements (stored in meta.json as "result"). */
+    class Bridge(private val dir: File) {
+        @JavascriptInterface
+        fun saveResult(json: String) {
+            try {
+                val o = JSONObject(json)
+                Sessions.writeMeta(dir) { it.put("result", o) }
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun loadResult(): String = Sessions.readMeta(dir).optJSONObject("result")?.toString() ?: ""
     }
 
     override fun onDestroy() {
