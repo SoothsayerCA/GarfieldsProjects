@@ -104,18 +104,21 @@ select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px
 .tile .q{font-size:12px;color:var(--mut)}
 .tile.est .n{color:var(--mut)}
 .mnote{font-size:13px;color:var(--mut);margin:0}
+.mh input{font:inherit;font-size:16px;min-height:44px;width:5.2em;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 8px}
 .measuring #cA{pointer-events:auto;cursor:crosshair;touch-action:none}
 .measuring .clips{grid-template-columns:minmax(0,1fr)}.measuring #sB-wrap{display:none}
 </style>
 <section class="meas" id="meas" hidden aria-label="Measure swing">
  <div class="mh"><h2>Measure swing</h2>
   <label class="lab" for="club" style="font-size:14px;color:var(--mut)">Club</label>
-  <select id="club"></select></div>
+  <select id="club"></select>
+  <label class="lab" for="loft" style="font-size:14px;color:var(--mut)">Loft</label>
+  <span style="white-space:nowrap"><input id="loft" type="number" inputmode="decimal" min="0" max="70" step="0.5">°</span></div>
  <ol class="steps" id="steps"></ol>
  <p class="hint" id="hint" role="status"></p>
  <div class="mrow"><button id="mundo">Undo tap</button><button id="mskip">Skip clubhead</button><button id="mreset">Start over</button><button id="mcopy">Copy results</button></div>
  <div class="res" id="res"></div>
- <p class="mnote">Club speed, ball speed and launch angle are measured from the face-on video, using the ball (1.68 in wide) as the ruler. Carry and peak height are estimates from a flight model using typical tour spin for the club; your real spin may differ. For best results record at 240 fps with the camera square to the target line.</p>
+ <p class="mnote">Club speed, ball speed and launch angle are measured from the face-on video, using the ball (1.68 in wide) as the ruler. Attack angle comes from the two clubhead taps. Spin, carry and peak height are estimates: spin from your ball speed, launch angle and the club's loft, then carry from a flight model. Set the loft to match your club for the best estimate. For best results record at 240 fps with the camera square to the target line.</p>
 </section>
 
 <style>
@@ -444,6 +447,13 @@ const FLIGHT={a:0.1909,b:0.3072,c:0.0405,d:1.0012,tau:40.81,clmax:0.45};
 // Typical spin by club (Trackman PGA Tour averages). Wedges past PW use the PW value.
 const SPIN=[['Driver',2686],['3-wood',3655],['5-wood',4350],['Hybrid',4437],['3-iron',4630],['4-iron',4836],['5-iron',5361],['6-iron',6231],['7-iron',7097],['8-iron',7998],['9-iron',8647],['PW',9304],['Gap wedge',9304],['Sand wedge',9304],['Lob wedge',9304]];
 const BALL_IN=1.68, MPH=0.0568182;
+// Typical modern lofts, used until the golfer sets their own bag.
+const DEFAULT_BAG=[['Driver',10.5],['3-wood',15],['5-wood',18],['7-wood',21],['4 hybrid',22],['5-iron',24],['6-iron',27],['7-iron',31],['8-iron',35],['9-iron',40],['PW',45],['Gap wedge',50],['Sand wedge',54],['Lob wedge',58]].map(([name,loft])=>({name,loft}));
+let BAG=DEFAULT_BAG;
+try{const b=window.SwingSyncApp&&window.SwingSyncApp.getBag&&JSON.parse(window.SwingSyncApp.getBag()||'[]');if(Array.isArray(b)&&b.length)BAG=b.filter(x=>x&&x.name)}catch(e){}
+// Spin estimate from ball speed, launch angle and static loft. Fitted to Trackman PGA and LPGA tour averages
+// (23 clubs, typical tour lofts assumed): about 9% error on clubs left out of the fit, versus 34% without loft.
+function spinEstimate(ballMph,launch,loft){return Math.min(11000,Math.max(1200,ballMph*(-14.39+1.48*launch+1.509*loft)))}
 function flight(mph,deg,rpm){
   const R=0.021335,Mb=0.04593,Ar=Math.PI*R*R,RHO=1.194,G=9.81,P=FLIGHT,dt=0.005,w0=rpm*2*Math.PI/60;
   const v0=mph*0.44704,th=deg*Math.PI/180;
@@ -461,7 +471,15 @@ function flight(mph,deg,rpm){
 window.__flight=flight;
 
 const M={
-  on:false,club:'Driver',edge:[],pts:{},res:null,
+  on:false,club:BAG[0].name,loft:BAG[0].loft,edge:[],pts:{},res:null,
+  setClub(name,loft){
+    const sel=$('#club');
+    if(![...sel.options].some(o=>o.value===name)){const o=document.createElement('option');o.value=o.textContent=name;sel.appendChild(o)}
+    sel.value=name;this.club=name;
+    const b=BAG.find(x=>x.name===name);
+    this.loft=loft!=null&&loft!==''&&isFinite(+loft)?+loft:b?+b.loft:null;
+    $('#loft').value=this.loft==null?'':this.loft;
+  },
   STEPS:[
     {k:'ball',t:'Ball at address',h:'Go to a frame before the club reaches the ball, then tap the center of the ball.'},
     {k:'b1',t:'Ball in flight',h:'Step forward to the first frame where the ball has clearly left the tee, then tap the ball.'},
@@ -478,7 +496,8 @@ const M={
     if(this.on){pause();if(S.draw)$('#draw').click();this.render();requestAnimationFrame(()=>$('#sA-wrap').scrollIntoView({block:'start'}))}
     paint(A);
   },
-  frameT(){const t=A.shownT!=null&&Math.abs(A.shownT-A.v.currentTime)<2/A.fps?A.shownT:Math.floor(A.v.currentTime*A.fps+1e-3)/A.fps;return Math.round(t*A.fps)/A.fps},
+  // The frame on screen is the one whose time slot contains currentTime.
+  frameT(){return Math.floor(A.v.currentTime*A.fps+0.01)/A.fps},
   vidPt(ev){const b=A.cv.getBoundingClientRect(),R=rect(A);return{x:(ev.clientX-b.left-R.x)/R.w*A.v.videoWidth,y:(ev.clientY-b.top-R.y)/R.h*A.v.videoHeight}},
   tap(ev){
     if(!this.on||!ok(A))return;
@@ -515,9 +534,13 @@ const M={
     const seg=(p,q)=>{const dt=q.t-p.t;return{mph:Math.hypot(q.x-p.x,q.y-p.y)/pxIn/dt*MPH,deg:Math.atan2(-(q.y-p.y),Math.abs(q.x-p.x))*180/Math.PI,dt}};
     const ball=seg(P.b1,P.b2);
     const club=P.c1&&P.c2?seg(P.c1,P.c2):null;
-    const spin=(SPIN.find(s=>s[0]===this.club)||SPIN[0])[1];
+    const tour=SPIN.find(s=>s[0]===this.club);
+    const hasLoft=this.loft!=null&&isFinite(this.loft)&&this.loft>0;
+    const spin=hasLoft?spinEstimate(ball.mph,Math.max(ball.deg,0),this.loft):(tour||SPIN[SPIN.length-1])[1];
+    const spinSrc=hasLoft?'loft':'tour';
     const fl=ball.mph>5&&ball.deg>-5?flight(ball.mph,Math.max(ball.deg,0),spin):null;
-    this.res={club:this.club,ballMph:ball.mph,launch:ball.deg,clubMph:club?club.mph:null,smash:club?ball.mph/club.mph:null,carry:fl?fl.carry:null,apex:fl?fl.apex:null,spin,fps:A.fps};
+    this.res={club:this.club,loft:hasLoft?this.loft:null,ballMph:ball.mph,launch:ball.deg,clubMph:club?club.mph:null,smash:club?ball.mph/club.mph:null,
+      attack:club?club.deg:null,carry:fl?fl.carry:null,apex:fl?fl.apex:null,spin,spinSrc,fps:A.fps};
   },
   render(){
     const L=$('#steps');const s=this.cur(),P=this.pts;
@@ -526,14 +549,16 @@ const M={
     if(!ok(A))this.hint('Load the face-on clip first.');
     else if(this.edgeMode){}
     else if(s)this.hint((A.fps<120&&s.k==='ball'?'This clip is '+A.fps+' fps, so numbers will be rough; 240 fps works best. ':'')+s.h);
-    else this.hint('Done. Change the club to update the carry estimate, or Start over to measure again.');
+    else this.hint('Done. Change the club or loft to update the spin and carry estimates, or Start over to measure again.');
     $('#mskip').hidden=!!this.skipClub||!(P.b2);
     $('#mcopy').disabled=!this.res;
     const r=this.res,f=(v,d)=>v==null||!isFinite(v)?'—':v.toFixed(d);
     const warn=r&&(r.ballMph>230||r.ballMph<10||(r.smash&&(r.smash<0.9||r.smash>1.65)));
     $('#res').innerHTML=r?[
       ['Club speed',f(r.clubMph,0),'mph','measured',0],['Ball speed',f(r.ballMph,0),'mph','measured',0],['Smash factor',f(r.smash,2),'','calculated',0],
-      ['Launch angle',f(r.launch,1),'°','measured',0],['Carry',f(r.carry,0),'yd','estimate',1],['Peak height',f(r.apex,0),'yd','estimate',1]
+      ['Launch angle',f(r.launch,1),'°','measured',0],['Attack angle',r.attack==null?'—':(r.attack>0?'+':'')+r.attack.toFixed(1),'°',r.attack==null?'needs clubhead taps':r.attack>=0?'measured · hitting up':'measured · hitting down',0],
+      ['Spin',r.spin==null?'—':(Math.round(r.spin/50)*50).toLocaleString(),'rpm',r.spinSrc==='loft'?'estimate from loft':'estimate · tour average',1],
+      ['Carry',f(r.carry,0),'yd','estimate',1],['Peak height',f(r.apex,0),'yd','estimate',1]
     ].map(([k,n,u,q,e])=>'<div class="tile'+(e?' est':'')+'"><span class="k">'+k+'</span><span class="n">'+n+(n!=='—'&&u?'<small>'+u+'</small>':'')+'</span><span class="q">'+q+'</span></div>').join('')
       +(warn?'<p class="hint warn" style="grid-column:1/-1">These numbers look unusual. Check that each tap is on the right object and frame.</p>':''):'';
   },
@@ -546,9 +571,9 @@ const M={
     this.edgeMode=false;this.compute();this.render();this.save();paint(A);
   },
   reset(){this.pts={};this.edge=[];this.edgeMode=false;this.skipClub=false;this.res=null;this.render();this.save();paint(A)},
-  data(){return{club:this.club,pts:this.pts,skipClub:!!this.skipClub,res:this.res,w:A.v.videoWidth,h:A.v.videoHeight}},
+  data(){return{club:this.club,loft:this.loft,pts:this.pts,skipClub:!!this.skipClub,res:this.res,w:A.v.videoWidth,h:A.v.videoHeight}},
   save(){try{window.SwingSyncApp&&window.SwingSyncApp.saveResult(JSON.stringify(this.data()))}catch(e){}},
-  load(d){if(!d||!d.pts)return;this.pts=d.pts;this.skipClub=!!d.skipClub;if(d.club){this.club=d.club;$('#club').value=d.club}this.compute();this.render();paint(A)},
+  load(d){if(!d||!d.pts)return;this.pts=d.pts;this.skipClub=!!d.skipClub;if(d.club)this.setClub(d.club,d.loft);this.compute();this.render();paint(A)},
   paint(g,R){
     const P=this.pts;if(!A.v.videoWidth||!Object.keys(P).length)return;
     const sx=R.w/A.v.videoWidth,X=p=>R.x+p.x*sx,Y=p=>R.y+p.y*sx;
@@ -563,7 +588,7 @@ const M={
     for(const p of this.edge)dot(p,'#fff');
   },
   text(){const r=this.res;if(!r)return'';const f=(v,d,u)=>v==null?'—':v.toFixed(d)+u;
-    return['Swing Sync · '+r.club,'Club speed: '+f(r.clubMph,0,' mph'),'Ball speed: '+f(r.ballMph,0,' mph'),'Smash factor: '+f(r.smash,2,''),'Launch angle: '+f(r.launch,1,'°'),'Carry (est.): '+f(r.carry,0,' yd'),'Peak height (est.): '+f(r.apex,0,' yd')].join('\n')}
+    return['Swing Sync · '+r.club,'Club speed: '+f(r.clubMph,0,' mph'),'Ball speed: '+f(r.ballMph,0,' mph'),'Smash factor: '+f(r.smash,2,''),'Launch angle: '+f(r.launch,1,'°'),'Attack angle: '+f(r.attack,1,'°'),'Spin (est.): '+f(r.spin,0,' rpm'),'Carry (est.): '+f(r.carry,0,' yd'),'Peak height (est.): '+f(r.apex,0,' yd')].join('\n')}
 };
 window.__M=M;
 
@@ -588,8 +613,11 @@ function findBlob(c,x,y){
   }catch(e){return null}
 }
 
-$('#club').innerHTML=SPIN.map(s=>'<option>'+s[0]+'</option>').join('');
-$('#club').addEventListener('change',e=>{M.club=e.target.value;M.compute();M.render();M.save()});
+$('#club').innerHTML=BAG.map(b=>'<option></option>').join('');
+[...$('#club').options].forEach((o,i)=>{o.value=BAG[i].name;o.textContent=BAG[i].name+(BAG[i].loft?' ('+BAG[i].loft+'°)':'')});
+M.setClub(BAG[0].name);
+$('#club').addEventListener('change',e=>{M.setClub(e.target.value);M.compute();M.render();M.save()});
+$('#loft').addEventListener('change',e=>{const v=parseFloat(e.target.value);M.loft=isFinite(v)&&v>0?v:null;M.compute();M.render();M.save()});
 $('#mbtn').onclick=()=>M.toggle();
 $('#mundo').onclick=()=>M.undo();
 $('#mreset').onclick=()=>M.reset();
@@ -604,7 +632,7 @@ if(APP){
   if(MODE==='analysis')$('#mbtn').hidden=true;
   if(MODE==='lm'){
     $('#auto').classList.remove('primary');$('#mbtn').classList.add('primary');
-    window.__afterSync=()=>{if(CLUB&&!M.res){M.club=CLUB;$('#club').value=CLUB;M.compute();M.render()}if(!M.on)M.toggle(true)};
+    window.__afterSync=()=>{if(CLUB&&!M.res){M.setClub(CLUB,P.get('loft'));M.compute();M.render()}if(!M.on)M.toggle(true)};
   }
   for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
   try{const saved=window.SwingSyncApp&&window.SwingSyncApp.loadResult();if(saved)M.restore=JSON.parse(saved)}catch(e){}

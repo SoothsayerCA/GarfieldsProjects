@@ -46,7 +46,7 @@ class PlayerActivity : AppCompatActivity() {
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.allowFileAccess = false
-        web.addJavascriptInterface(Bridge(dir), "SwingSyncApp")
+        web.addJavascriptInterface(Bridge(dir, applicationContext), "SwingSyncApp")
         web.webViewClient = object : WebViewClientCompat() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 loader.shouldInterceptRequest(request.url)
@@ -70,6 +70,7 @@ class PlayerActivity : AppCompatActivity() {
 
         meta.optString("mode", "").takeIf { it.isNotEmpty() }?.let { q.append("&mode=").append(Uri.encode(it)) }
         meta.optString("club", "").takeIf { it.isNotEmpty() }?.let { q.append("&club=").append(Uri.encode(it)) }
+        if (meta.has("loft")) q.append("&loft=").append(meta.optDouble("loft"))
         if (hasA && meta.has("fpsA")) q.append("&fa=").append(meta.optInt("fpsA"))
         if (hasB && meta.has("fpsB")) q.append("&fb=").append(meta.optInt("fpsB"))
 
@@ -78,7 +79,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** Lets the player save and reload this swing's measurements (stored in meta.json as "result"). */
-    class Bridge(private val dir: File) {
+    class Bridge(private val dir: File, private val ctx: android.content.Context) {
+        @JavascriptInterface
+        fun getBag(): String = Bag.toJson(Bag.load(ctx))
+
         @JavascriptInterface
         fun saveResult(json: String) {
             try {

@@ -71,6 +71,9 @@ class MainActivity : AppCompatActivity() {
         modeInfo = Ui.text(this, "", 14f, Ui.MUTED)
         col.addView(modeInfo, Ui.gap(this, 6))
         setMode(mode)
+        col.addView(Ui.button(this, "My bag: clubs and lofts", Color.parseColor("#2F4A3A")) {
+            startActivity(Intent(this, BagActivity::class.java))
+        }, Ui.gap(this, 10))
 
         col.addView(Ui.text(this, "1. On the phone you'll watch on:", 15f, Ui.INK, bold = true), Ui.gap(this, 24))
         col.addView(Ui.button(this, "Main camera (face-on)") { askThenStart(CaptureActivity.MAIN) }, Ui.gap(this, 8))
@@ -108,7 +111,7 @@ class MainActivity : AppCompatActivity() {
             stats.addView(Ui.text(this, "No measured swings yet.", 15f, Ui.MUTED))
             return
         }
-        val order = Sessions.CLUBS
+        val order = Bag.load(this).map { it.name } + Sessions.CLUBS
         val byClub = shots.groupBy { it.club }.toSortedMap(compareBy { order.indexOf(it).let { i -> if (i < 0) 99 else i } })
         fun avg(v: List<Double>): String = v.filter { !it.isNaN() }.let { if (it.isEmpty()) "—" else it.average().toInt().toString() }
         for ((club, group) in byClub) {
@@ -180,7 +183,7 @@ class MainActivity : AppCompatActivity() {
         Ui.tint(modeA, if (m == Sessions.ANALYSIS) on else off)
         Ui.tint(modeL, if (m == Sessions.LAUNCH) on else off)
         modeInfo.text = if (m == Sessions.LAUNCH)
-            "Main phone records at 240 fps (no sound). Pick your club before hitting; the player opens ready to measure club speed, ball speed, launch and carry."
+            "Main phone records at 240 fps (no sound). Pick your club before hitting; the player opens ready to measure club speed, ball speed, launch, attack angle, and estimated spin and carry. Set your lofts in My bag for better estimates."
         else
             "Both phones record smooth 60 fps video with sound. Watch both angles in sync, slow it down, loop and draw lines. No measuring."
     }

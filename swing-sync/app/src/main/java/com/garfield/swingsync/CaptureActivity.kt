@@ -142,7 +142,8 @@ class CaptureActivity : AppCompatActivity() {
         role = intent.getStringExtra(EXTRA_ROLE) ?: MAIN
         mode = intent.getStringExtra(EXTRA_MODE) ?: Sessions.ANALYSIS
         wantHighSpeed = isLaunch
-        club = prefs.getString("club", "Driver") ?: "Driver"
+        val bag = Bag.load(this)
+        club = prefs.getString("club", null)?.takeIf { n -> bag.any { it.name == n } } ?: bag.first().name
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         startCamera()
@@ -324,10 +325,12 @@ class CaptureActivity : AppCompatActivity() {
     }
 
     private fun pickClub() {
-        val clubs = Sessions.CLUBS.toTypedArray()
+        val bag = Bag.load(this)
+        val clubs = bag.map { it.name }.toTypedArray()
+        val labels = bag.map { Bag.label(it) }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Which club?")
-            .setSingleChoiceItems(clubs, clubs.indexOf(club).coerceAtLeast(0)) { d, i ->
+            .setSingleChoiceItems(labels, clubs.indexOf(club).coerceAtLeast(0)) { d, i ->
                 club = clubs[i]
                 prefs.edit().putString("club", club).apply()
                 clubBtn?.text = "Club: $club · tap to change"
@@ -503,7 +506,10 @@ class CaptureActivity : AppCompatActivity() {
         Sessions.writeMeta(Sessions.dir(this, name)) {
             it.put("expectB", peerId != null)
             it.put("mode", mode)
-            if (isLaunch) it.put("club", club)
+            if (isLaunch) {
+                it.put("club", club)
+                Bag.load(this).firstOrNull { k -> k.name == club }?.loft?.takeIf { l -> !l.isNaN() }?.let { l -> it.put("loft", l) }
+            }
         }
         val startAt = SystemClock.elapsedRealtimeNanos() + START_DELAY_NS
         peerId?.let { send(it, "REC|${startAt + offsetNs}|$name") }
