@@ -632,6 +632,7 @@ if(APP){
   if(MODE==='analysis')$('#mbtn').hidden=true;
   if(MODE==='lm'){
     $('#auto').classList.remove('primary');$('#mbtn').classList.add('primary');
+    {const b=document.querySelector('[data-r="0.125"]');if(b)b.click();}
     window.__afterSync=()=>{if(CLUB&&!M.res){M.setClub(CLUB,P.get('loft'));M.compute();M.render()}if(!M.on)M.toggle(true)};
   }
   for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';

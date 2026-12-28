@@ -9,11 +9,15 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import android.widget.ScrollView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.core.*
+import androidx.camera.video.*
 
 /** Home screen: pick Main or Second camera, or open a saved swing. */
 class MainActivity : AppCompatActivity() {
@@ -26,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeInfo: TextView
     private lateinit var bagBtn: Button
     private lateinit var statsTitle: TextView
+    private lateinit var updateBtn: Button
     private val prefs by lazy { getSharedPreferences("swing", MODE_PRIVATE) }
     private var mode: String = Sessions.ANALYSIS
 
@@ -47,6 +52,11 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
+    private val camPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            if (ok) cameraCheck() else Toast.makeText(this, "Camera permission is needed to check the camera.", Toast.LENGTH_LONG).show()
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val col = Ui.column(this, 20)
@@ -61,6 +71,11 @@ class MainActivity : AppCompatActivity() {
             ),
             Ui.gap(this, 6)
         )
+
+        // Shown only when a newer build is found.
+        updateBtn = Ui.button(this, "", Ui.RED) { Updates.checkNow(this) }
+        updateBtn.visibility = android.view.View.GONE
+        col.addView(updateBtn, Ui.gap(this, 10))
 
         mode = prefs.getString("mode", Sessions.ANALYSIS) ?: Sessions.ANALYSIS
         col.addView(Ui.text(this, "Mode", 22f, Ui.INK, bold = true), Ui.gap(this, 24))
@@ -97,6 +112,13 @@ class MainActivity : AppCompatActivity() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(list, Ui.gap(this, 8))
 
+        col.addView(
+            Ui.text(this, "Swing Sync build ${Updates.installedBuild(this)}", 14f, Ui.MUTED),
+            Ui.gap(this, 32)
+        )
+        col.addView(Ui.button(this, "Check for updates", Color.parseColor("#7A8A80")) { Updates.checkNow(this) }, Ui.gap(this, 6))
+        col.addView(Ui.button(this, "Check this phone's camera", Color.parseColor("#7A8A80")) { cameraCheck() }, Ui.gap(this, 8))
+
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#F2F5EE"))
             addView(col)
@@ -106,6 +128,85 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshList()
+        autoCheck()
+    }
+
+    /** Quietly looks for a newer build at most every 6 hours and shows a banner if there is one. */
+    private fun autoCheck() {
+        val mine = Updates.installedBuild(this)
+        val cached = prefs.getInt("knownLatest", 0)
+        if (cached > mine) showBanner(cached) else updateBtn.visibility = android.view.View.GONE
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("lastUpdateCheck", 0L) < 6 * 3600_000L) return
+        prefs.edit().putLong("lastUpdateCheck", now).apply()
+        Updates.latest(this) { rel, _ ->
+            if (rel == null || isFinishing) return@latest
+            prefs.edit().putInt("knownLatest", rel.build).apply()
+            if (rel.build > Updates.installedBuild(this)) showBanner(rel.build)
+            else updateBtn.visibility = android.view.View.GONE
+        }
+    }
+
+    /** Reports what this phone's back camera offers to apps: resolutions, 60 fps, and high-speed slow motion. */
+    @kotlin.OptIn(ExperimentalSessionConfig::class, ExperimentalHighSpeedVideo::class)
+    private fun cameraCheck() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            camPermLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        Toast.makeText(this, "Checking the camera…", Toast.LENGTH_SHORT).show()
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            if (isFinishing) return@addListener
+            val name = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
+            val msg = StringBuilder(name).append("\n\n")
+            var verdict: String
+            try {
+                val provider = future.get()
+                val info = provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)
+                fun q(x: Quality) = when (x) {
+                    Quality.UHD -> "4K"; Quality.FHD -> "1080p"; Quality.HD -> "720p"; Quality.SD -> "480p"; else -> "other"
+                }
+                val normal = try { Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR).map { q(it) } } catch (e: Exception) { emptyList() }
+                val ranges = info.supportedFrameRateRanges
+                val has60 = ranges.any { it.lower == 60 && it.upper == 60 }
+                val maxNormal = ranges.maxOfOrNull { it.upper } ?: 30
+                msg.append("Video sizes: ").append(if (normal.isEmpty()) "unknown" else normal.joinToString(", ")).append("\n")
+                msg.append("60 fps (Swing analysis): ").append(if (has60) "yes" else "no, up to $maxNormal fps").append("\n")
+
+                var hsFps = emptyList<Int>()
+                var hsSize = ""
+                val hs = try { Recorder.getHighSpeedVideoCapabilities(info) } catch (e: Exception) { null }
+                val hsQual = try { hs?.getSupportedQualities(DynamicRange.SDR) ?: emptyList() } catch (e: Exception) { emptyList() }
+                if (hsQual.isNotEmpty()) {
+                    val best = if (hsQual.contains(Quality.FHD)) Quality.FHD else hsQual.first()
+                    hsSize = q(best)
+                    try {
+                        val vc = VideoCapture.withOutput(Recorder.Builder().setQualitySelector(QualitySelector.from(best)).build())
+                        hsFps = info.getSupportedFrameRateRanges(HighSpeedVideoSessionConfig.Builder(vc).build())
+                            .map { it.upper }.distinct().sorted()
+                    } catch (e: Exception) { }
+                }
+                msg.append("Slow motion for apps: ").append(
+                    if (hsFps.isEmpty()) "not available" else hsFps.joinToString(" / ") + " fps at $hsSize"
+                ).append("\n\n")
+                verdict = when {
+                    hsFps.any { it >= 240 } -> "Great as the MAIN (face-on) camera for Launch monitor."
+                    hsFps.any { it >= 120 } -> "Works as the main camera for Launch monitor at ${hsFps.max()} fps. Numbers will be rougher than at 240 fps."
+                    has60 -> "Best as the SECOND (down-the-line) camera. It can't do slow motion for apps, so use the other phone as the main camera for Launch monitor."
+                    else -> "Works as the SECOND camera at $maxNormal fps. Use a phone with slow motion as the main camera."
+                }
+            } catch (e: Exception) {
+                verdict = "Couldn't read the camera (${e.message}). Close other camera apps and try again."
+            }
+            msg.append(verdict)
+            AlertDialog.Builder(this).setTitle("This phone's camera").setMessage(msg.toString()).setPositiveButton("OK", null).show()
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun showBanner(build: Int) {
+        updateBtn.text = "Update available: build $build  ·  tap to install"
+        updateBtn.visibility = android.view.View.VISIBLE
     }
 
     private fun refreshStats() {
