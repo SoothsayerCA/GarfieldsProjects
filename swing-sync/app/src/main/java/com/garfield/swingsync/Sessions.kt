@@ -16,6 +16,8 @@ import java.util.Locale
 object Sessions {
     const val ANALYSIS = "analysis"
     const val LAUNCH = "lm"
+    /** Club value for drills and practice swings with no club chosen. */
+    const val DRILL = "Drill"
 
     val CLUBS = listOf("Driver", "3-wood", "5-wood", "Hybrid", "3-iron", "4-iron", "5-iron", "6-iron",
         "7-iron", "8-iron", "9-iron", "PW", "Gap wedge", "Sand wedge", "Lob wedge")
@@ -48,12 +50,14 @@ object Sessions {
         }
         val bagName = readMeta(dir).optString("profileName", "")
         val res = readMeta(dir).optJSONObject("result")?.optJSONObject("res")
-        val shot = if (res != null) {
-            val club = res.optString("club", "")
-            val carry = res.optDouble("carry", Double.NaN)
-            val bag = if (bagName.isNotEmpty()) " ($bagName)" else ""
-            if (!carry.isNaN()) "\n$club$bag · ${carry.toInt()} yd carry (est.)" else "\n$club$bag"
-        } else ""
+        val club = clubOf(dir)
+        val bag = if (bagName.isNotEmpty() && club != DRILL) " ($bagName)" else ""
+        val carry = res?.optDouble("carry", Double.NaN) ?: Double.NaN
+        val shot = when {
+            club.isEmpty() -> ""
+            !carry.isNaN() -> "\n$club$bag · ${carry.toInt()} yd carry (est.)"
+            else -> "\n$club$bag"
+        }
         val mode = when (readMeta(dir).optString("mode", "")) {
             LAUNCH -> "Launch monitor  ·  "
             ANALYSIS -> "Swing analysis  ·  "
@@ -61,6 +65,25 @@ object Sessions {
         }
         return "$mode$date  ·  $angles$shot"
     }
+
+    /** The club a swing was hit with: from its measurement if measured, else as picked when recording ("" if unknown). */
+    fun clubOf(dir: File): String {
+        val m = readMeta(dir)
+        return m.optJSONObject("result")?.optJSONObject("res")?.optString("club", "")?.takeIf { it.isNotEmpty() }
+            ?: m.optString("club", "")
+    }
+
+    /** Clubs hit among some swings, most-used order of the bag: "Driver ×6 · 7-iron ×4 · Drill ×2". */
+    fun clubCounts(c: Context, dirs: List<File>): List<Pair<String, Int>> {
+        val counts = dirs.map { clubOf(it) }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
+        val order = Bag.load(c).map { it.name } + CLUBS
+        return counts.entries.sortedWith(compareBy<Map.Entry<String, Int>> {
+            if (it.key == DRILL) 999 else order.indexOf(it.key).let { i -> if (i < 0) 500 else i }
+        }.thenBy { it.key }).map { it.key to it.value }
+    }
+
+    fun clubTags(c: Context, dirs: List<File>): String =
+        clubCounts(c, dirs).joinToString("  ·  ") { (k, n) -> "$k ×$n" }
 
     /** One measured shot, read from a session's meta.json. */
     data class Shot(val club: String, val clubMph: Double, val ballMph: Double, val launch: Double, val carry: Double)

@@ -144,7 +144,8 @@ class CaptureActivity : AppCompatActivity() {
         mode = intent.getStringExtra(EXTRA_MODE) ?: Sessions.ANALYSIS
         wantHighSpeed = isLaunch
         val bag = Bag.load(this)
-        club = prefs.getString("club", null)?.takeIf { n -> bag.any { it.name == n } } ?: bag.first().name
+        club = prefs.getString("club", null)?.takeIf { n -> n == Sessions.DRILL || bag.any { it.name == n } } ?: bag.first().name
+        if (club == Sessions.DRILL && isLaunch) club = bag.first().name
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         startCamera()
@@ -220,11 +221,11 @@ class CaptureActivity : AppCompatActivity() {
         devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         panel.addView(devices, Ui.gap(this, 4))
         if (isMain) {
+            val cb = Ui.button(this, clubLabel(), Ui.GREEN) { pickClub() }
+            cb.textSize = 15f
+            panel.addView(cb, Ui.gap(this, 8))
+            clubBtn = cb
             if (isLaunch) {
-                val cb = Ui.button(this, clubLabel(), Ui.GREEN) { pickClub() }
-                cb.textSize = 15f
-                panel.addView(cb, Ui.gap(this, 8))
-                clubBtn = cb
                 val fb = Ui.button(this, "Checking for 240 fps…", Ui.INK) { toggleHighSpeed() }
                 fb.textSize = 14f
                 panel.addView(fb, Ui.gap(this, 8))
@@ -331,7 +332,9 @@ class CaptureActivity : AppCompatActivity() {
         }
     }
 
-    private fun clubLabel(): String = "Club: $club  ·  ${Bag.active(this).name}  ·  tap to change"
+    private fun clubLabel(): String =
+        if (club == Sessions.DRILL) "Club: none (drill)  ·  tap to change"
+        else "Club: $club  ·  ${Bag.active(this).name}  ·  tap to change"
 
     private fun showSession() {
         val a = Outings.active(this)
@@ -340,8 +343,9 @@ class CaptureActivity : AppCompatActivity() {
 
     private fun pickClub() {
         val bag = Bag.load(this)
-        val clubs = bag.map { it.name }.toTypedArray()
-        val labels = bag.map { Bag.label(it) }.toTypedArray()
+        // Swing analysis also offers "No club" for drills and practice swings; measuring needs a real club.
+        val clubs = (bag.map { it.name } + if (isLaunch) emptyList() else listOf(Sessions.DRILL)).toTypedArray()
+        val labels = (bag.map { Bag.label(it) } + if (isLaunch) emptyList() else listOf("No club / drill")).toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Which club?")
             .setSingleChoiceItems(labels, clubs.indexOf(club).coerceAtLeast(0)) { d, i ->
@@ -525,11 +529,11 @@ class CaptureActivity : AppCompatActivity() {
             it.put("outingName", outing.name)
             it.put("expectB", peerId != null)
             it.put("mode", mode)
+            it.put("club", club)
+            val bag = Bag.active(this)
+            it.put("profile", bag.id)
+            it.put("profileName", bag.name)
             if (isLaunch) {
-                it.put("club", club)
-                val bag = Bag.active(this)
-                it.put("profile", bag.id)
-                it.put("profileName", bag.name)
                 bag.clubs.firstOrNull { k -> k.name == club }?.loft?.takeIf { l -> !l.isNaN() }?.let { l -> it.put("loft", l) }
             }
         }

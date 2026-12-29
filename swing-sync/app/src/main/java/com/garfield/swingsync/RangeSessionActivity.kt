@@ -27,6 +27,8 @@ class RangeSessionActivity : AppCompatActivity() {
     private lateinit var stats: LinearLayout
     private lateinit var list: LinearLayout
     private lateinit var makeCurrent: android.widget.Button
+    private lateinit var chips: LinearLayout
+    private var filter: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +50,14 @@ class RangeSessionActivity : AppCompatActivity() {
             refresh()
         }
         col.addView(makeCurrent, Ui.gap(this, 8))
+
+        col.addView(Ui.text(this, "Clubs hit", 20f, Ui.INK, bold = true), Ui.gap(this, 24))
+        col.addView(Ui.text(this, "Tap a club to show only its swings.", 14f, Ui.MUTED), Ui.gap(this, 2))
+        chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        col.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }, Ui.gap(this, 8))
 
         col.addView(Ui.text(this, "Averages", 20f, Ui.INK, bold = true), Ui.gap(this, 24))
         col.addView(Ui.text(this, "From measured swings in this session (Launch monitor mode).", 14f, Ui.MUTED), Ui.gap(this, 2))
@@ -75,9 +85,22 @@ class RangeSessionActivity : AppCompatActivity() {
         info.text = fmt.format(Date(g.start)) + "  ·  ${g.swings.size} swing${if (g.swings.size == 1) "" else "s"}" +
             (if (measured > 0) "  ·  $measured measured" else "") + (if (current) "  ·  current session" else "")
         makeCurrent.visibility = if (current || !g.real) android.view.View.GONE else android.view.View.VISIBLE
-        StatsView.render(this, stats, Sessions.shotsIn(g.swings), "No measured swings in this session.")
+        // Club filter chips: All, then each club hit in this session with its count.
+        val counts = Sessions.clubCounts(this, g.swings)
+        if (filter != null && counts.none { it.first == filter }) filter = null
+        chips.removeAllViews()
+        val chipList = listOf<Pair<String?, String>>(null to "All  ${g.swings.size}") + counts.map { (k, n) -> k to "$k  $n" }
+        for ((key, text) in chipList) {
+            val b = Ui.button(this, text, if (key == filter) Ui.GREEN else Color.parseColor("#9AA89F")) { filter = key; refresh() }
+            b.textSize = 14f
+            chips.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(this@RangeSessionActivity, 8) })
+        }
+        if (counts.isEmpty()) chips.addView(Ui.text(this, "No clubs recorded for these swings.", 14f, Ui.MUTED))
+
+        val shown = if (filter == null) g.swings else g.swings.filter { Sessions.clubOf(it) == filter }
+        StatsView.render(this, stats, Sessions.shotsIn(shown), if (filter == null) "No measured swings in this session." else "No measured $filter swings in this session.")
         list.removeAllViews()
-        for (dir in g.swings) {
+        for (dir in shown) {
             val b = Ui.button(this, Sessions.label(dir), Color.parseColor("#2F4A3A")) {
                 startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_SESSION, dir.name))
             }

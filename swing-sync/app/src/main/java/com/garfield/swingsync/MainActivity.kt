@@ -243,7 +243,8 @@ class MainActivity : AppCompatActivity() {
             val label = g.name + "\n" + fmt.format(java.util.Date(g.start)) +
                 "  ·  ${g.swings.size} swing${if (g.swings.size == 1) "" else "s"}" +
                 (if (measured > 0) "  ·  $measured measured" else "") +
-                (if (active?.id == g.id) "  ·  current" else "")
+                (if (active?.id == g.id) "  ·  current" else "") +
+                Sessions.clubTags(this, g.swings).let { if (it.isEmpty()) "" else "\n$it" }
             list.addView(Ui.button(this, label, Color.parseColor("#2F4A3A")) {
                 startActivity(Intent(this, RangeSessionActivity::class.java).putExtra(RangeSessionActivity.EXTRA_ID, g.id))
             }, Ui.gap(this, 8))

@@ -69,7 +69,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         meta.optString("mode", "").takeIf { it.isNotEmpty() }?.let { q.append("&mode=").append(Uri.encode(it)) }
-        meta.optString("club", "").takeIf { it.isNotEmpty() }?.let { q.append("&club=").append(Uri.encode(it)) }
+        meta.optString("club", "").takeIf { it.isNotEmpty() && it != Sessions.DRILL }?.let { q.append("&club=").append(Uri.encode(it)) }
         if (meta.has("loft")) q.append("&loft=").append(meta.optDouble("loft"))
         if (hasA && meta.has("fpsA")) q.append("&fa=").append(meta.optInt("fpsA"))
         if (hasB && meta.has("fpsB")) q.append("&fb=").append(meta.optInt("fpsB"))
