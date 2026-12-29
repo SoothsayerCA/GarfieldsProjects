@@ -92,6 +92,7 @@ class CaptureActivity : AppCompatActivity() {
 
     private lateinit var previewView: PreviewView
     private lateinit var status: TextView
+    private var sessionLine: TextView? = null
     private lateinit var devices: LinearLayout
     private var recBtn: Button? = null
     private var watchBtn: Button? = null
@@ -208,6 +209,12 @@ class CaptureActivity : AppCompatActivity() {
         })
 
         val panel = Ui.column(this, 14).apply { setBackgroundColor(Ui.PANEL) }
+        if (isMain) {
+            val sl = Ui.text(this, "", 13f, Color.parseColor("#B8CFC0"))
+            panel.addView(sl)
+            sessionLine = sl
+            showSession()
+        }
         status = Ui.text(this, "Starting camera…", 16f, Color.WHITE)
         panel.addView(status)
         devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -325,6 +332,11 @@ class CaptureActivity : AppCompatActivity() {
     }
 
     private fun clubLabel(): String = "Club: $club  ·  ${Bag.active(this).name}  ·  tap to change"
+
+    private fun showSession() {
+        val a = Outings.active(this)
+        sessionLine?.text = if (a != null) "Session: ${a.name}" else "Session: a new one starts with your first swing"
+    }
 
     private fun pickClub() {
         val bag = Bag.load(this)
@@ -505,7 +517,12 @@ class CaptureActivity : AppCompatActivity() {
         val name = Sessions.newName()
         session = name
         watchBtn?.visibility = View.GONE
+        val outing = Outings.forNextSwing(this)
+        Outings.touch(this)
+        showSession()
         Sessions.writeMeta(Sessions.dir(this, name)) {
+            it.put("outing", outing.id)
+            it.put("outingName", outing.name)
             it.put("expectB", peerId != null)
             it.put("mode", mode)
             if (isLaunch) {
@@ -517,7 +534,7 @@ class CaptureActivity : AppCompatActivity() {
             }
         }
         val startAt = SystemClock.elapsedRealtimeNanos() + START_DELAY_NS
-        peerId?.let { send(it, "REC|${startAt + offsetNs}|$name") }
+        peerId?.let { send(it, "REC|${startAt + offsetNs}|$name|${outing.id}|${outing.name.replace('|', '/')}") }
         scheduleStart(startAt, name, "a.mp4")
         recBtn?.text = "Stop"
     }
@@ -704,6 +721,12 @@ class CaptureActivity : AppCompatActivity() {
             "PING" -> if (!isMain) peerId?.let { send(it, "PONG|${p[1]}|${SystemClock.elapsedRealtimeNanos()}") }
             "REC" -> if (!isMain && p.size >= 3) {
                 session = p[2]
+                if (p.size >= 5) {
+                    // File this phone's copy under the same range session as the main phone.
+                    Outings.follow(this, p[3], p[4])
+                    Outings.touch(this)
+                    Sessions.writeMeta(Sessions.dir(this, p[2])) { it.put("outing", p[3]); it.put("outingName", p[4]) }
+                }
                 scheduleStart(p[1].toLong(), p[2], "b.mp4")
             }
             "STOP" -> if (!isMain) {

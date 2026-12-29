@@ -66,10 +66,13 @@ object Sessions {
     data class Shot(val club: String, val clubMph: Double, val ballMph: Double, val launch: Double, val carry: Double)
 
     /** Measured shots for one bag profile. Swings from before profiles existed count toward the first bag. */
-    fun shots(c: Context, profileId: String, firstId: String): List<Shot> = list(c).mapNotNull { d ->
+    fun shots(c: Context, profileId: String, firstId: String): List<Shot> = shotsIn(list(c).filter { d ->
+        readMeta(d).optString("profile", "").ifEmpty { firstId } == profileId
+    })
+
+    /** Measured shots among some swings (e.g. one range session). */
+    fun shotsIn(dirs: List<File>): List<Shot> = dirs.mapNotNull { d ->
         val meta = readMeta(d)
-        val owner = meta.optString("profile", "").ifEmpty { firstId }
-        if (owner != profileId) return@mapNotNull null
         val r = meta.optJSONObject("result")?.optJSONObject("res") ?: return@mapNotNull null
         Shot(
             r.optString("club", "?"),

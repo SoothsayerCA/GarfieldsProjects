@@ -23,6 +23,7 @@ import androidx.camera.video.*
 class MainActivity : AppCompatActivity() {
 
     private lateinit var list: LinearLayout
+    private lateinit var currentInfo: TextView
     private lateinit var stats: LinearLayout
     private var pendingRole: String? = null
     private lateinit var modeA: Button
@@ -107,8 +108,14 @@ class MainActivity : AppCompatActivity() {
         stats = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(stats, Ui.gap(this, 8))
 
-        col.addView(Ui.text(this, "Your swings", 22f, Ui.INK, bold = true), Ui.gap(this, 32))
-        col.addView(Ui.text(this, "Tap to watch. Press and hold to delete.", 14f, Ui.MUTED), Ui.gap(this, 4))
+        col.addView(Ui.text(this, "Range sessions", 22f, Ui.INK, bold = true), Ui.gap(this, 32))
+        currentInfo = Ui.text(this, "", 15f, Ui.INK)
+        col.addView(currentInfo, Ui.gap(this, 4))
+        col.addView(Ui.button(this, "Start a new session", Ui.GREEN) { newSession() }, Ui.gap(this, 8))
+        col.addView(
+            Ui.text(this, "Each outing's swings are kept together. A new session also starts by itself when you record after a break of more than 4 hours. Tap a session to see its swings and averages.", 14f, Ui.MUTED),
+            Ui.gap(this, 6)
+        )
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(list, Ui.gap(this, 8))
 
@@ -214,47 +221,52 @@ class MainActivity : AppCompatActivity() {
         val bag = Bag.active(this)
         bagBtn.text = "Bag: ${bag.name}  ·  clubs, lofts, switch"
         statsTitle.text = "Your numbers  ·  ${bag.name}"
-        val shots = Sessions.shots(this, bag.id, Bag.firstId(this))
-        if (shots.isEmpty()) {
-            stats.addView(Ui.text(this, "No measured swings yet.", 15f, Ui.MUTED))
-            return
-        }
-        val order = Bag.load(this).map { it.name } + Sessions.CLUBS
-        val byClub = shots.groupBy { it.club }.toSortedMap(compareBy { order.indexOf(it).let { i -> if (i < 0) 99 else i } })
-        fun avg(v: List<Double>): String = v.filter { !it.isNaN() }.let { if (it.isEmpty()) "—" else it.average().toInt().toString() }
-        for ((club, group) in byClub) {
-            val carries = group.map { it.carry }.filter { !it.isNaN() }
-            val best = if (carries.isEmpty()) "—" else carries.max().toInt().toString()
-            val line = "$club  ·  ${group.size} shot${if (group.size == 1) "" else "s"}\n" +
-                "Club ${avg(group.map { it.clubMph })} mph  ·  Ball ${avg(group.map { it.ballMph })} mph  ·  " +
-                "Carry ${avg(carries)} yd (best $best, est.)"
-            stats.addView(Ui.text(this, line, 15f, Ui.INK), Ui.gap(this, 8))
-        }
+        StatsView.render(this, stats, Sessions.shots(this, bag.id, Bag.firstId(this)), "No measured swings yet.")
     }
 
     private fun refreshList() {
         refreshStats()
         list.removeAllViews()
-        val sessions = Sessions.list(this)
-        if (sessions.isEmpty()) {
-            list.addView(Ui.text(this, "No swings yet.", 15f, Ui.MUTED))
+        val active = Outings.active(this)
+        val groups = Outings.groups(this)
+        currentInfo.text = if (active != null) {
+            val n = groups.firstOrNull { it.id == active.id }?.swings?.size ?: 0
+            "Current: ${active.name}  ·  $n swing${if (n == 1) "" else "s"}"
+        } else "Your next swing starts a new session."
+        if (groups.isEmpty()) {
+            list.addView(Ui.text(this, "No swings yet.", 15f, Ui.MUTED), Ui.gap(this, 8))
             return
         }
-        for (dir in sessions) {
-            val b = Ui.button(this, Sessions.label(dir), Color.parseColor("#2F4A3A")) {
-                startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_SESSION, dir.name))
-            }
-            b.setOnLongClickListener {
-                AlertDialog.Builder(this)
-                    .setTitle("Delete this swing?")
-                    .setMessage(Sessions.label(dir))
-                    .setPositiveButton("Delete") { _, _ -> dir.deleteRecursively(); refreshList() }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-                true
-            }
-            list.addView(b, Ui.gap(this, 8))
+        val fmt = java.text.SimpleDateFormat("EEE MMM d", java.util.Locale.getDefault())
+        for (g in groups) {
+            val measured = Sessions.shotsIn(g.swings).size
+            val label = g.name + "\n" + fmt.format(java.util.Date(g.start)) +
+                "  ·  ${g.swings.size} swing${if (g.swings.size == 1) "" else "s"}" +
+                (if (measured > 0) "  ·  $measured measured" else "") +
+                (if (active?.id == g.id) "  ·  current" else "")
+            list.addView(Ui.button(this, label, Color.parseColor("#2F4A3A")) {
+                startActivity(Intent(this, RangeSessionActivity::class.java).putExtra(RangeSessionActivity.EXTRA_ID, g.id))
+            }, Ui.gap(this, 8))
         }
+    }
+
+    private fun newSession() {
+        val pad = Ui.dp(this, 20)
+        val field = android.widget.EditText(this).apply {
+            hint = Outings.defaultName(System.currentTimeMillis())
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0); addView(field) }
+        AlertDialog.Builder(this)
+            .setTitle("Start a new session")
+            .setMessage("Name it (optional), e.g. the range or what you're working on.")
+            .setView(box)
+            .setPositiveButton("Start") { _, _ ->
+                Outings.startNew(this, field.text.toString().trim().replace('|', '/'))
+                refreshList()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun neededPermissions(): Array<String> {
