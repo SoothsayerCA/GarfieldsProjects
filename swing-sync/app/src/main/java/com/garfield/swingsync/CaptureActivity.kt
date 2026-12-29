@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.content.res.Configuration
+import android.widget.ScrollView
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -92,6 +94,20 @@ class CaptureActivity : AppCompatActivity() {
 
     private lateinit var previewView: PreviewView
     private lateinit var status: TextView
+    private lateinit var root: LinearLayout
+    private lateinit var previewHolder: FrameLayout
+    private lateinit var panelScroll: ScrollView
+    private var preview: Preview? = null
+    private var startEstNs = Long.MAX_VALUE
+    private var ackPending = false
+    private val ackCheck = Runnable {
+        if (ackPending) {
+            ackPending = false
+            log("No start confirmation from the second camera")
+            setStatus(status.text.toString() + "\n⚠ The second camera didn't confirm it started. Check that phone's screen is on and showing the camera.")
+        }
+    }
+    private fun log(m: String) = DebugLog.add(this, (if (isMain) "[main] " else "[second] ") + m)
     private var sessionLine: TextView? = null
     private lateinit var devices: LinearLayout
     private var recBtn: Button? = null
@@ -190,9 +206,10 @@ class CaptureActivity : AppCompatActivity() {
     }
 
     private fun buildUi() {
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root = LinearLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        previewHolder = FrameLayout(this)
         previewView = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
-        root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
+        previewHolder.addView(previewView, FrameLayout.LayoutParams(-1, -1))
 
         val badge = Ui.text(
             this,
@@ -204,7 +221,7 @@ class CaptureActivity : AppCompatActivity() {
             setPadding(p, p / 2, p, p / 2)
             setBackgroundColor(Ui.PANEL)
         }
-        root.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+        previewHolder.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             val m = Ui.dp(this@CaptureActivity, 12)
             setMargins(m, m * 3, m, m)
         })
@@ -243,8 +260,29 @@ class CaptureActivity : AppCompatActivity() {
             panel.addView(wb, Ui.gap(this, 8))
             watchBtn = wb
         }
-        root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        panelScroll = ScrollView(this).apply { setBackgroundColor(Ui.PANEL); addView(panel) }
+        root.addView(previewHolder)
+        root.addView(panelScroll)
+        applyOrientation()
         setContentView(root)
+    }
+
+    /** Portrait: camera on top, controls below. Landscape: camera on the left, controls on the right. */
+    private fun applyOrientation() {
+        val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val dm = resources.displayMetrics
+        root.orientation = if (land) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        previewHolder.layoutParams = if (land) LinearLayout.LayoutParams(0, -1, 1f) else LinearLayout.LayoutParams(-1, 0, 1f)
+        panelScroll.layoutParams = if (land) LinearLayout.LayoutParams((dm.widthPixels * 0.38).toInt(), -1)
+        else LinearLayout.LayoutParams(-1, (dm.heightPixels * 0.42).toInt())
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyOrientation()
+        val rot = previewView.display?.rotation ?: return
+        preview?.targetRotation = rot
+        if (!isRecording) videoCapture?.targetRotation = rot
     }
 
     private fun setStatus(s: String) { status.text = s }
@@ -270,6 +308,7 @@ class CaptureActivity : AppCompatActivity() {
         val selector = CameraSelector.DEFAULT_BACK_CAMERA
         val preview = Preview.Builder().build()
         preview.setSurfaceProvider(previewView.surfaceProvider)
+        this.preview = preview
 
         if (isMain && wantHighSpeed && bindHighSpeed(p, selector, preview)) {
             updateFpsButton()
@@ -384,7 +423,12 @@ class CaptureActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun startRecording(name: String, fileName: String) {
-        val vc = videoCapture ?: run { setStatus("The camera isn't ready yet."); return }
+        val vc = videoCapture ?: run {
+            setStatus("The camera isn't ready yet.")
+            log("REC but camera not ready")
+            if (!isMain) peerId?.let { send(it, "ERR|camera not ready") }
+            return
+        }
         val file = File(Sessions.dir(this, name), fileName)
         val opts = FileOutputOptions.Builder(file).build()
         var pending = vc.output.prepareRecording(this, opts)
@@ -393,13 +437,34 @@ class CaptureActivity : AppCompatActivity() {
             && !highSpeed && !(voiceOn && isMain)
         ) pending = pending.withAudioEnabled()
         isRecording = true
-        recording = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev, name, file) }
+        startEstNs = Long.MAX_VALUE
+        log("Recording $fileName at $fps fps (highSpeed=$highSpeed)")
+        try {
+            recording = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev, name, file) }
+        } catch (e: Exception) {
+            isRecording = false
+            log("Recording failed to start: ${e.message}")
+            setStatus("Couldn't start recording: ${e.message}")
+            if (!isMain) peerId?.let { send(it, "ERR|${e.message}") }
+        }
     }
 
     private fun onRecordEvent(ev: VideoRecordEvent, name: String, file: File) {
         when (ev) {
+            is VideoRecordEvent.Status -> {
+                // Start time = now minus recorded media duration. Event delivery only ever adds delay,
+                // so the smallest value seen is the best estimate of when the first frame was captured.
+                val est = SystemClock.elapsedRealtimeNanos() - ev.recordingStats.recordedDurationNanos
+                if (ev.recordingStats.recordedDurationNanos > 0 && est < startEstNs) {
+                    startEstNs = est
+                    localStartNs = est
+                    if (isMain) Sessions.writeMeta(Sessions.dir(this, name)) { it.put("aStart", est) }
+                }
+            }
             is VideoRecordEvent.Start -> {
                 localStartNs = SystemClock.elapsedRealtimeNanos()
+                log("Started (event) at $localStartNs")
+                if (!isMain) peerId?.let { send(it, "ACK|$fps") }
                 if (voiceOn && isMain) {
                     beep(1)
                     handler.removeCallbacks(autoStop)
@@ -415,10 +480,12 @@ class CaptureActivity : AppCompatActivity() {
             is VideoRecordEvent.Finalize -> {
                 isRecording = false
                 recording = null
+                log("Finalized ${file.name}: error=${ev.error} bytes=${file.length()} startEst=$startEstNs startEvent-est=${(localStartNs - startEstNs) / 1_000_000} ms")
                 handler.removeCallbacks(autoStop)
                 if (voiceOn && isMain) beep(2)
                 if (!file.exists() || file.length() == 0L) {
                     setStatus("Recording failed (error ${ev.error}). Try again.")
+                    if (!isMain) peerId?.let { send(it, "ERR|recording failed (error ${ev.error})") }
                     return
                 }
                 if (isMain) clipsReady(name) else sendClip(name, file)
@@ -540,6 +607,12 @@ class CaptureActivity : AppCompatActivity() {
         val startAt = SystemClock.elapsedRealtimeNanos() + START_DELAY_NS
         peerId?.let { send(it, "REC|${startAt + offsetNs}|$name|${outing.id}|${outing.name.replace('|', '/')}") }
         scheduleStart(startAt, name, "a.mp4")
+        if (peerId != null) {
+            ackPending = true
+            handler.removeCallbacks(ackCheck)
+            handler.postDelayed(ackCheck, 4000L)
+        }
+        log("REC sent: session=$name offset=${offsetNs / 1_000_000} ms peer=${peerId != null}")
         recBtn?.text = "Stop"
     }
 
@@ -617,6 +690,13 @@ class CaptureActivity : AppCompatActivity() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
             found[endpointId] = info.endpointName
             renderDevices()
+            log("Found ${info.endpointName}")
+            if (peerId == null && !connecting && info.endpointName == trustedPeer()) {
+                connecting = true
+                setStatus("Reconnecting to ${info.endpointName}…")
+                conn.requestConnection(Build.MODEL, endpointId, lifecycleCb)
+                    .addOnFailureListener { e -> connecting = false; log("Auto-connect failed: ${e.message}"); setStatus("Couldn't reconnect (${e.message}). Tap the phone's name below.") }
+            }
         }
         override fun onEndpointLost(endpointId: String) {
             found.remove(endpointId)
@@ -630,6 +710,7 @@ class CaptureActivity : AppCompatActivity() {
         for ((id, name) in found) {
             devices.addView(Ui.button(this, "Connect to $name", Ui.GREEN) {
                 setStatus("Connecting to $name…")
+                connecting = true
                 conn.requestConnection(Build.MODEL, id, lifecycleCb)
                     .addOnFailureListener { e -> setStatus("Couldn't connect (${e.message}). Tap the name again.") }
             }, Ui.gap(this, 8))
@@ -640,6 +721,11 @@ class CaptureActivity : AppCompatActivity() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             peerName = info.endpointName
             if (isFinishing) return
+            if (info.endpointName == trustedPeer()) {
+                log("Auto-accepting ${info.endpointName}")
+                conn.acceptConnection(endpointId, payloadCb)
+                return
+            }
             AlertDialog.Builder(this@CaptureActivity)
                 .setTitle("Pair with ${info.endpointName}?")
                 .setMessage("Check that both phones show this code:\n\n${info.authenticationDigits}")
@@ -650,8 +736,11 @@ class CaptureActivity : AppCompatActivity() {
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+            connecting = false
+            log("Connection result: ${result.status.statusCode} with $peerName")
             if (result.status.isSuccess) {
                 peerId = endpointId
+                prefs.edit().putString("trustedPeer", peerName).apply()
                 try { if (isMain) conn.stopDiscovery() else conn.stopAdvertising() } catch (_: Exception) {}
                 renderDevices()
                 if (isMain) startClockSync()
@@ -663,6 +752,7 @@ class CaptureActivity : AppCompatActivity() {
         }
 
         override fun onDisconnected(endpointId: String) {
+            log("Disconnected from $peerName")
             if (peerId == endpointId) peerId = null
             pongs = 0
             bestRttNs = Long.MAX_VALUE
@@ -670,6 +760,9 @@ class CaptureActivity : AppCompatActivity() {
             restartNearby()
         }
     }
+
+    private var connecting = false
+    private fun trustedPeer(): String? = prefs.getString("trustedPeer", null)
 
     private fun startClockSync() {
         pongs = 0
@@ -701,7 +794,7 @@ class CaptureActivity : AppCompatActivity() {
             if (isMain && incomingFiles.containsKey(id)) {
                 when (u.status) {
                     PayloadTransferUpdate.Status.IN_PROGRESS -> setStatus("Receiving the down-the-line clip… $pct%")
-                    PayloadTransferUpdate.Status.SUCCESS -> { doneIds.add(id); finishIncoming(id) }
+                    PayloadTransferUpdate.Status.SUCCESS -> { doneIds.add(id); log("Clip received"); finishIncoming(id) }
                     PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> {
                         incomingFiles.remove(id)
                         setStatus("The clip transfer failed. It's still saved on the other phone.")
@@ -731,6 +824,7 @@ class CaptureActivity : AppCompatActivity() {
                     Outings.touch(this)
                     Sessions.writeMeta(Sessions.dir(this, p[2])) { it.put("outing", p[3]); it.put("outingName", p[4]) }
                 }
+                log("REC received: session=${p[2]} startsIn=${(p[1].toLong() - SystemClock.elapsedRealtimeNanos()) / 1_000_000} ms")
                 scheduleStart(p[1].toLong(), p[2], "b.mp4")
             }
             "STOP" -> if (!isMain) {
@@ -748,10 +842,23 @@ class CaptureActivity : AppCompatActivity() {
                     offsetNs = t2 - (t1 + t3) / 2
                 }
                 pongs++
+                if (pongs == 15) log("Clock sync: offset=${offsetNs / 1_000_000.0} ms rtt=${bestRttNs / 1_000_000.0} ms")
                 if (pongs >= 3 && !isRecording && pendingStart == null) {
                     val ms = bestRttNs / 2_000_000.0
                     setStatus("Paired with $peerName ✓  Clocks synced (±${"%.0f".format(ms)} ms).\nTap Record, swing, then tap Stop.")
                 }
+            }
+            "ACK" -> if (isMain) {
+                ackPending = false
+                handler.removeCallbacks(ackCheck)
+                log("Second camera started (${p.getOrNull(1)} fps)")
+                setStatus(status.text.toString() + "\nSecond camera recording ✓")
+            }
+            "ERR" -> if (isMain) {
+                ackPending = false
+                handler.removeCallbacks(ackCheck)
+                log("Second camera error: ${p.getOrNull(1)}")
+                setStatus(status.text.toString() + "\n⚠ Second camera: ${p.getOrNull(1) ?: "problem"}")
             }
             "META" -> if (isMain && p.size >= 5) {
                 val id = p[1].toLong()

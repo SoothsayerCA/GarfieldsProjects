@@ -50,6 +50,9 @@ class RangeSessionActivity : AppCompatActivity() {
             refresh()
         }
         col.addView(makeCurrent, Ui.gap(this, 8))
+        col.addView(Ui.button(this, "Share whole session for troubleshooting", Color.parseColor("#7A8A80")) {
+            Outings.group(this, id)?.let { ShareSwing.offer(this, it.swings, it.name) }
+        }, Ui.gap(this, 8))
 
         col.addView(Ui.text(this, "Clubs hit", 20f, Ui.INK, bold = true), Ui.gap(this, 24))
         col.addView(Ui.text(this, "Tap a club to show only its swings.", 14f, Ui.MUTED), Ui.gap(this, 2))
@@ -65,7 +68,7 @@ class RangeSessionActivity : AppCompatActivity() {
         col.addView(stats, Ui.gap(this, 8))
 
         col.addView(Ui.text(this, "Swings", 20f, Ui.INK, bold = true), Ui.gap(this, 24))
-        col.addView(Ui.text(this, "Tap to watch. Press and hold to delete.", 14f, Ui.MUTED), Ui.gap(this, 2))
+        col.addView(Ui.text(this, "Tap to watch. Press and hold to share or delete.", 14f, Ui.MUTED), Ui.gap(this, 2))
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(list, Ui.gap(this, 8))
         setContentView(ScrollView(this).apply { setBackgroundColor(bg); addView(col) })
@@ -106,10 +109,16 @@ class RangeSessionActivity : AppCompatActivity() {
             }
             b.setOnLongClickListener {
                 AlertDialog.Builder(this)
-                    .setTitle("Delete this swing?")
-                    .setMessage(Sessions.label(dir))
-                    .setPositiveButton("Delete") { _, _ -> dir.deleteRecursively(); refresh() }
-                    .setNegativeButton("Cancel", null)
+                    .setTitle(Sessions.label(dir).lineSequence().first())
+                    .setItems(arrayOf("Share for troubleshooting", "Delete this swing")) { _, which ->
+                        if (which == 0) ShareSwing.offer(this, listOf(dir), dir.name)
+                        else AlertDialog.Builder(this)
+                            .setTitle("Delete this swing?")
+                            .setMessage(Sessions.label(dir))
+                            .setPositiveButton("Delete") { _, _ -> dir.deleteRecursively(); refresh() }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
                     .show()
                 true
             }

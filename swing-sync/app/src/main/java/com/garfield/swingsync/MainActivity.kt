@@ -125,6 +125,13 @@ class MainActivity : AppCompatActivity() {
         )
         col.addView(Ui.button(this, "Check for updates", Color.parseColor("#7A8A80")) { Updates.checkNow(this) }, Ui.gap(this, 6))
         col.addView(Ui.button(this, "Check this phone's camera", Color.parseColor("#7A8A80")) { cameraCheck() }, Ui.gap(this, 8))
+        col.addView(Ui.button(this, "Share app log for troubleshooting", Color.parseColor("#7A8A80")) {
+            ShareSwing.offer(this, emptyList(), "log")
+        }, Ui.gap(this, 8))
+        col.addView(Ui.button(this, "Forget the paired phone", Color.parseColor("#7A8A80")) {
+            prefs.edit().remove("trustedPeer").apply()
+            Toast.makeText(this, "Done. Next time, pick the other phone and check the code again.", Toast.LENGTH_LONG).show()
+        }, Ui.gap(this, 8))
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#F2F5EE"))
