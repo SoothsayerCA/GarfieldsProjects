@@ -46,14 +46,16 @@ class PlayerActivity : AppCompatActivity() {
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.allowFileAccess = false
-        web.addJavascriptInterface(Bridge(dir, applicationContext), "SwingSyncApp")
+        web.addJavascriptInterface(Bridge(dir, this), "SwingSyncApp")
         web.webViewClient = object : WebViewClientCompat() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 loader.shouldInterceptRequest(request.url)
         }
 
+        // Launch monitor swings open on a numbers-only results screen, measured from the face-on clip alone.
+        val results = meta.optString("mode", "") == Sessions.LAUNCH
         val hasA = File(dir, "a.mp4").exists()
-        val hasB = File(dir, "b.mp4").exists()
+        val hasB = !results && File(dir, "b.mp4").exists()
         val q = StringBuilder("app=1")
         if (hasA) q.append("&a=").append(Uri.encode("/sessions/$name/a.mp4"))
         if (hasB) q.append("&b=").append(Uri.encode("/sessions/$name/b.mp4"))
@@ -72,6 +74,8 @@ class PlayerActivity : AppCompatActivity() {
         meta.optString("club", "").takeIf { it.isNotEmpty() && it != Sessions.DRILL }?.let { q.append("&club=").append(Uri.encode(it)) }
         if (meta.has("loft")) q.append("&loft=").append(meta.optDouble("loft"))
         if (hasA && meta.has("fpsA")) q.append("&fa=").append(meta.optInt("fpsA"))
+        if (results) q.append("&view=results")
+        if (hasA && meta.optBoolean("highSpeedA", false)) q.append("&na=1")
         if (hasB && meta.has("fpsB")) q.append("&fb=").append(meta.optInt("fpsB"))
 
         setContentView(web)
@@ -79,7 +83,13 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** Lets the player save and reload this swing's measurements (stored in meta.json as "result"). */
-    class Bridge(private val dir: File, private val ctx: android.content.Context) {
+    class Bridge(private val dir: File, private val act: PlayerActivity) {
+        private val ctx: android.content.Context = act.applicationContext
+
+        /** "Next shot" on the results screen: back to the camera. */
+        @JavascriptInterface
+        fun close() { act.runOnUiThread { act.finish() } }
+
         @JavascriptInterface
         fun getBag(): String {
             val id = Sessions.readMeta(dir).optString("profile", "")

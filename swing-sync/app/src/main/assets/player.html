@@ -23,6 +23,28 @@ select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px
 [hidden]{display:none!important}
 .appmode .ch label,.appmode .help,.appmode .top p{display:none}
 .appmode .empty{pointer-events:none}
+
+#lmr{display:none}
+body.results #app{position:fixed;left:-300vw;top:0;width:100vw;height:100vh;overflow:hidden}
+body.results #lmr{display:block;padding:20px 16px 28px;max-width:720px;margin:0 auto}
+#lmr h1{font-size:28px;font-weight:800}
+.lmr-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#lmrMsg{color:var(--mut);margin:10px 0 14px;min-height:1.5em}
+.lmr-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (min-width:640px){.lmr-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.lt{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.lt .k{display:block;font-size:13px;color:var(--mut)}
+.lt .n{display:block;font:800 38px/1.1 Archivo,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.lt .n small{font-size:15px;font-weight:600;margin-left:3px;color:var(--mut)}
+.lt .q{display:block;font-size:12px;color:var(--mut)}
+.lt.big{grid-column:span 2}
+.lt.est .n{opacity:.85}
+.lmr-note{font-size:13px;color:var(--mut);margin-top:14px}
+.lmr-btns{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+.lmr-btns button{flex:1;min-height:54px;font-size:17px}
+#lmrBack{position:fixed;top:10px;right:10px;z-index:50;display:none}
+body.lmvideo #lmrBack{display:inline-flex}
+
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
 <div id="app">
@@ -172,7 +194,7 @@ const mk=k=>({pending:null,forceFps:null,k,name:k==='A'?'the face-on clip':'the 
 const A=mk('A'),B=mk('B'),C=[A,B];
 const S={rate:0.25,loop:false,draw:false,playing:false,t:0,last:null,userLay:false};
 function setLay(on){$('#app').classList.toggle('stacked',on);$('#lay').setAttribute('aria-pressed',on);C.forEach(resize)}
-const msg=t=>{$('#msg').textContent=t};
+const msg=t=>{$('#msg').textContent=t;const r=document.getElementById('lmrMsg');if(r&&!window.__lmrDone)r.textContent=t};
 const ok=c=>!!c.file&&!c.busy&&c.v.readyState>=1&&isFinite(c.v.duration)&&c.v.duration>0;
 const live=()=>C.filter(ok);
 const step=()=>1/Math.max(30,...live().map(c=>c.fps));
@@ -278,7 +300,7 @@ for(const c of C){
     if(!S.userLay){const L=live();setLay(L.length>0&&L.every(x=>x.v.videoWidth>x.v.videoHeight))}
     const both=A.file&&B.file&&!A.busy&&!B.busy;
     msg(both&&A.set&&B.set?'Lined up using the phones\' clocks. Finding the exact impact…':both?'Both clips loaded. Tap Auto-sync, or set impact on each clip by hand.':APP?'Clip loaded.':'Clip loaded. Add the other angle too.');
-    if(APP&&both&&!window.__autoDone){window.__autoDone=true;setTimeout(autoSync,150)}
+    if(APP&&!window.__autoDone&&live().length===window.__want&&!C.some(x=>x.busy)){window.__autoDone=true;setTimeout(autoSync,150)}
   });
   c.v.addEventListener('error',()=>{c.busy=false;c.file=null;c.wrap.classList.remove('has');c.st.classList.remove('has');msg("That video couldn't be opened in this browser. Try a clip recorded with the phone's regular camera app.");ui()});
   c.rs.addEventListener('change',async()=>{
@@ -333,17 +355,28 @@ async function autoSync(){
   const est={},how={},dbg={};
   const order=[...L].sort((a,b)=>(a===B?-1:0)-(b===B?-1:0));
   let src=null;
-  for(const c of order){try{const t=await impactOf(c.file);est[c.k]=t;src=c;dbg['sound'+c.k]=t;break}catch(e){}}
+  for(const c of order){if(c.noAudio)continue;try{const t=await impactOf(c.file);est[c.k]=t;src=c;dbg['sound'+c.k]=t;break}catch(e){}}
   for(const c of L){
     if(est[c.k]!=null)continue;
     if(src&&c.set&&src.set)est[c.k]=c.impact+(est[src.k]-src.impact);
   }
+  // No sound: candidate "ball sat still, then vanished" moments; each is checked closely below until one is a real hit.
+  const pre={};
+  for(const c of L){if(est[c.k]==null){msg('Finding the shot in '+c.name+'…');const runs=await teeScan(c)||[];
+    for(const r of runs){msg('Checking a possible shot in '+c.name+'…');
+      let x=null;try{x=await ballLeaves(c,Math.max(0,r.t0-0.25),Math.min(c.v.duration-0.05,r.t1+0.35))}catch(e){x=null}
+      if(!x||Math.hypot(x.ball.cx-r.x,x.ball.cy-r.y)>=r.d*1.5)continue;
+      // Make sure a ball actually flies away from that spot.
+      let tr=null;try{tr=await trackBall(c,x)}catch(e){tr=null}
+      if(!plausibleTrack(tr,x.ball))continue;
+      pre[c.k]=x;est[c.k]=x.t;dbg['tee'+c.k]=x.t;break}}}
+  for(const c of L){if(est[c.k]==null&&src==null){const o=L.find(x=>x!==c&&est[x.k]!=null);if(o&&c.set&&o.set)est[c.k]=c.impact+(est[o.k]-o.impact)}}
   for(const c of L){if(est[c.k]==null){msg('Finding the swing in '+c.name+'…');est[c.k]=await motionPeak(c);dbg['motion'+c.k]=est[c.k]}}
   const found={};
   for(const c of L){
     msg('Finding impact in '+c.name+'…');
-    let r=null;
-    for(const w of[0.45,0.9]){
+    let r=pre[c.k]||null;
+    for(const w of r?[]:[0.45,0.9]){
       try{r=await ballLeaves(c,Math.max(0,est[c.k]-w),Math.min(c.v.duration-0.05,est[c.k]+w))}catch(e){r=null}
       if(r)break;
     }
@@ -456,6 +489,12 @@ async function ballLeaves(c,t0,t1){
   }
   return null;
 }
+// A real shot: ball speed 20–250 mph and a launch between −10° and 60°.
+function plausibleTrack(tr,ball){
+  if(!tr||!ball||!ball.d)return false;
+  const mph=Math.hypot(tr.vx,tr.vy)/(ball.d/BALL_IN)*MPH,deg=Math.atan2(-tr.vy,Math.abs(tr.vx))*180/Math.PI;
+  return mph>=20&&mph<=250&&deg>=-10&&deg<=60;
+}
 // Follow the ball for the frames after impact on the face-on clip and fit a straight line through its positions.
 async function trackBall(c,info){
   const dt=1/c.fps,b=info.ball,vw=c.v.videoWidth,vh=c.v.videoHeight;
@@ -484,6 +523,8 @@ async function trackBall(c,info){
     if(pts.length>=2){const p=pts[pts.length-1],q=pts[pts.length-2],ex=p.x+(p.x-q.x)*(t-p.t)/(p.t-q.t),ey=p.y+(p.y-q.y)*(t-p.t)/(p.t-q.t),tol=Math.max(b.d*1.5,Math.hypot(p.x-q.x,p.y-q.y)*0.35);
       for(const o of away){const e=Math.hypot(o.x-ex,o.y-ey);if(e<tol&&(!use||e<use.e))use={...o,e}}}
     else for(const o of away){const dd=Math.hypot(o.x-b.cx,o.y-b.cy);if(!use||dd>use.dd)use={...o,dd}}
+    const lp=pts[pts.length-1];
+    if(use&&lp&&Math.hypot(use.x-lp.x,use.y-lp.y)<1)continue;
     if(use){pts.push({x:use.x,y:use.y,t});miss=0}else if(pts.length)miss++;
   }
   if(pts.length<3)return null;
@@ -494,6 +535,93 @@ async function trackBall(c,info){
   let res=0;for(const p of pts){res=Math.max(res,Math.hypot(p.x-(mx+vx*(p.t-mt)),p.y-(my+vy*(p.t-mt))))}
   if(res>b.d*1.5)return null;
   return{pts,vx,vy,res};
+}
+
+// Clubhead speed from the face-on clip: the large moving shape in a band at ball height, in the frames
+// just before impact, compared with a frame from before the downswing reached the ground.
+async function trackClub(c,info,dir){
+  const dt=1/c.fps,b=info.ball,vw=c.v.videoWidth,vh=c.v.videoHeight,d=b.d;
+  const y0=Math.max(0,Math.round(b.cy-3*d)),y1=Math.min(vh,Math.round(b.cy+1.5*d)),H=y1-y0;
+  const x0=dir>0?0:Math.round(b.cx+0.6*d),x1=dir>0?Math.round(b.cx-0.6*d):vw,W=x1-x0;
+  if(W<d*3||H<d)return null;
+  await seekTo(c,Math.max(0,info.hit-30)*dt+dt/2);const ref=grab(c,x0,y0,W,H);
+  const area=Math.PI*d*d/4,pts=[],W2=W>>1,H2=H>>1;
+  for(let k=10;k>=1;k--){
+    const t=(info.hit-k)*dt;await seekTo(c,t+dt/2);const D=grab(c,x0,y0,W,H),m=new Uint8Array(W2*H2);
+    for(let y=0;y<H2;y++)for(let x=0;x<W2;x++){const j=(2*y*W+2*x)*4;if(Math.abs(D[j]-ref[j])+Math.abs(D[j+1]-ref[j+1])+Math.abs(D[j+2]-ref[j+2])>90)m[y*W2+x]=1}
+    const seen=new Uint8Array(W2*H2);let best=null;
+    for(let i=0;i<m.length;i++){if(!m[i]||seen[i])continue;const q=[i];seen[i]=1;let n=0,sx=0,sy=0,xa=W2,xb=0;
+      while(q.length){const p=q.pop(),px=p%W2,py=(p/W2)|0;n++;sx+=px;sy+=py;if(px<xa)xa=px;if(px>xb)xb=px;
+        if(px>0&&m[p-1]&&!seen[p-1]){seen[p-1]=1;q.push(p-1)}if(px<W2-1&&m[p+1]&&!seen[p+1]){seen[p+1]=1;q.push(p+1)}
+        if(py>0&&m[p-W2]&&!seen[p-W2]){seen[p-W2]=1;q.push(p-W2)}if(py<H2-1&&m[p+W2]&&!seen[p+W2]){seen[p+W2]=1;q.push(p+W2)}}
+      if(!best||n>best.n)best={n,sx,sy,xa,xb}}
+    if(!best||best.n*4<area*1.5||best.xa<=1||best.xb>=W2-2)continue;
+    const p={x:x0+best.sx/best.n*2,y:y0+best.sy/best.n*2,t};
+    const l=pts[pts.length-1];if(l&&Math.hypot(p.x-l.x,p.y-l.y)<1)continue;
+    pts.push(p);
+  }
+  const use=pts.slice(-3);if(use.length<2)return null;
+  const a=use[0],z=use[use.length-1];if((z.x-a.x)*dir<=0)return null;
+  const fit=lineFit(use),y=use[use.length-2];
+  return{pts:use,vx:fit.vx,vy:fit.vy,attack:Math.atan2(-(z.y-y.y),Math.abs(z.x-y.x))*180/Math.PI};
+}
+function lineFit(pts){
+  const n=pts.length,mt=pts.reduce((s,p)=>s+p.t,0)/n,mx=pts.reduce((s,p)=>s+p.x,0)/n,my=pts.reduce((s,p)=>s+p.y,0)/n;
+  let stt=0,stx=0,sty=0;for(const p of pts){stt+=(p.t-mt)**2;stx+=(p.t-mt)*(p.x-mx);sty+=(p.t-mt)*(p.y-my)}
+  return{vx:stx/stt,vy:sty/stt,mt,mx,my};
+}
+// Without any sound to go on: play the clip fast, note round ball-coloured spots, and find the one that sat
+// still for a while and then vanished (the teed-up ball being hit). Returns a rough impact time, or null.
+async function teeScan(c){
+  const v=c.v,obs=[];
+  await new Promise(res=>{
+    let last=-1,done=false;
+    const fin=()=>{if(done)return;done=true;try{v.pause()}catch(e){}res()};
+    const SW=480,SH=Math.round(480*v.videoHeight/v.videoWidth)||270,sm=document.createElement('canvas');sm.width=SW;sm.height=SH;const sg=sm.getContext('2d',{willReadFrequently:true});
+    const cb=(now,md)=>{if(done)return;const t=md.mediaTime;if(t-last>=0.1){last=t;const b=ballCandidates(c);sg.drawImage(ballCandidates.cv,0,0,SW,SH);
+        const D=sg.getImageData(0,0,SW,SH).data,gray=new Uint8Array(SW*SH);for(let i=0,j=0;i<gray.length;i++,j+=4)gray[i]=(D[j]*77+D[j+1]*150+D[j+2]*29)>>8;
+        obs.push({t,b,gray,SW,SH})}
+      if(v.ended||t>=v.duration-0.08)fin();else v.requestVideoFrameCallback(cb)};
+    if(!('requestVideoFrameCallback' in v)){fin();return}
+    v.muted=true;v.currentTime=0;v.playbackRate=16;v.requestVideoFrameCallback(cb);
+    v.addEventListener('ended',fin,{once:true});v.play().catch(fin);setTimeout(fin,(v.duration/2+15)*1000);
+  });
+  v.playbackRate=S.rate||1;
+  if(obs.length<8)return null;
+  const cl=[];
+  obs.forEach((o,i)=>{for(const b of o.b){let k=cl.find(q=>Math.hypot(q.x-b.cx,q.y-b.cy)<Math.max(6,b.d*0.5)&&Math.abs(q.d-b.d)<b.d*0.4);
+    if(!k){k={x:b.cx,y:b.cy,d:b.d,idx:new Set()};cl.push(k)}k.idx.add(i)}});
+  const runs=[];
+  for(const k of cl){
+    let s=-1,e=-1,miss=0;
+    const close=(s,e,after)=>{const dur=obs[e].t-obs[s].t;if(dur>=1&&after>=2&&e<obs.length-2)runs.push({dur,t0:obs[e].t,t1:obs[e+1].t,x:k.x,y:k.y,d:k.d})};
+    for(let i=0;i<obs.length;i++){
+      if(k.idx.has(i)){if(s<0)s=i;e=i;miss=0}
+      else if(s>=0){miss++;if(miss>2){let after=0;for(let j=e+1;j<obs.length&&!k.idx.has(j);j++)after++;close(s,e,after);s=-1;miss=0}}
+    }
+    if(s>=0){let after=0;for(let j=e+1;j<obs.length&&!k.idx.has(j);j++)after++;close(s,e,after)}
+  }
+  // Score each run on the small frames: the spot looks the same all through the run, changes when it ends,
+  // stays changed and still afterwards, while the area around it doesn't change (not just someone walking past).
+  const o0=obs[0],sc=o0.SW/c.v.videoWidth;
+  for(const r of runs){
+    const cx=r.x*sc,cy=r.y*sc,rad=Math.max(1.5,r.d*sc*0.45),R1=rad*2.2,R2=rad*3.5;
+    const spot=[],ring=[];
+    for(let y=Math.floor(cy-R2);y<=Math.ceil(cy+R2);y++)for(let x=Math.floor(cx-R2);x<=Math.ceil(cx+R2);x++){
+      if(x<0||y<0||x>=o0.SW||y>=o0.SH)continue;const dd=Math.hypot(x-cx,y-cy),i=y*o0.SW+x;if(dd<=rad)spot.push(i);else if(dd>=R1&&dd<=R2)ring.push(i)}
+    const mean=(idx,list)=>{const out=new Float32Array(idx.length);for(const o of list)for(let k=0;k<idx.length;k++)out[k]+=o.gray[idx[k]]/list.length;return out};
+    const dist=(a,b)=>{let s=0;for(let k=0;k<a.length;k++)s+=Math.abs(a[k]-b[k]);return a.length?s/a.length:0};
+    const e=obs.findIndex(o=>o.t===r.t0),bef=obs.slice(Math.max(0,e-4),e+1),aft=obs.slice(e+3,e+8);
+    if(!spot.length||bef.length<2||aft.length<2){r.score=-1;continue}
+    const sb=mean(spot,bef),sa=mean(spot,aft),rb=mean(ring,bef),ra=mean(ring,aft);
+    const change=dist(sb,sa),ringCh=dist(rb,ra);
+    let still=0;for(const o of bef)still=Math.max(still,dist(mean(spot,[o]),sb));for(const o of aft)still=Math.max(still,dist(mean(spot,[o]),sa));
+    // A teed-up ball usually sits for many seconds; a bigger ball is also a better measurement.
+    r.change=change;r.ringCh=ringCh;r.still=still;r.score=change>=18&&ringCh<change*0.5&&still<change*0.5?change-ringCh-still+Math.min(r.dur,8)*5+Math.min(r.d,40)*0.5:-1;
+  }
+  runs.sort((a,b)=>b.score-a.score||b.dur-a.dur);
+  window.__tee={n:obs.length,runs:runs.slice(0,6).map(r=>[+r.t0.toFixed(2),Math.round(r.x),Math.round(r.y),+r.dur.toFixed(1),Math.round(r.score)])};
+  return runs.filter(r=>r.score>0).slice(0,4);
 }
 
 async function impactOf(f){
@@ -591,16 +719,21 @@ const M={
     {k:'c1',t:'Clubhead before impact',h:'Go back to about 2 frames before impact and tap the middle of the clubhead.',club:true},
     {k:'c2',t:'Clubhead, next frame',h:'Step forward 1 frame (still before impact) and tap the clubhead again.',club:true},
   ],
-  cur(){return this.STEPS.find(s=>!this.pts[s.k]&&!(s.club&&this.skipClub))},
+  cur(){return this.STEPS.find(s=>!this.pts[s.k]&&!(s.club&&(this.skipClub||this.pts.clubFit)))},
   // Ball speed and launch angle without tapping: the ball found during auto-sync is followed frame by frame.
   async autoMeasure(){
     const info=A.ballInfo;if(!ok(A)||!info||!info.ball||!info.ball.color)return false;
     this.hint('Measuring the ball automatically…');
     let tr=null;try{tr=await trackBall(A,info)}catch(e){tr=null}
     window.__track=tr;
+    if(!plausibleTrack(tr,info.ball))tr=null;
     if(!tr){this.render();this.hint("Couldn't follow the ball automatically, so measure by hand: "+this.STEPS[0].h,1);return false}
     const b=info.ball,dt=1/A.fps;
     this.pts={ball:{x:b.cx,y:b.cy,t:(info.hit-3)*dt,d:b.d},b1:tr.pts[0],b2:tr.pts[tr.pts.length-1],track:tr.pts,fit:{vx:tr.vx,vy:tr.vy}};
+    this.hint('Measuring the clubhead…');
+    let cf=null;try{cf=await trackClub(A,info,Math.sign(tr.vx)||1)}catch(e){cf=null}
+    window.__club=cf;
+    if(cf){this.pts.clubFit={vx:cf.vx,vy:cf.vy,attack:cf.attack};this.pts.cpts=cf.pts}
     this.skipClub=false;this.compute();this.render();this.save();
     seekAll(tr.pts[Math.min(2,tr.pts.length-1)].t-A.impact);paint(A);
     return true;
@@ -652,7 +785,7 @@ const M={
     let ball=seg(P.b1,P.b2);
     // Automatic measurement: a straight-line fit through every tracked ball position.
     if(P.fit&&isFinite(P.fit.vx)){const v=Math.hypot(P.fit.vx,P.fit.vy);ball={mph:v/pxIn*MPH,deg:Math.atan2(-P.fit.vy,Math.abs(P.fit.vx))*180/Math.PI}}
-    const club=P.c1&&P.c2?seg(P.c1,P.c2):null;
+    const club=P.c1&&P.c2?seg(P.c1,P.c2):P.clubFit?{mph:Math.hypot(P.clubFit.vx,P.clubFit.vy)/pxIn*MPH,deg:P.clubFit.attack}:null;
     const tour=SPIN.find(s=>s[0]===this.club);
     const hasLoft=this.loft!=null&&isFinite(this.loft)&&this.loft>0;
     const spin=hasLoft?spinEstimate(ball.mph,Math.max(ball.deg,0),this.loft):(tour||SPIN[SPIN.length-1])[1];
@@ -669,6 +802,7 @@ const M={
     else if(this.edgeMode){}
     else if(s)this.hint((A.fps<120&&s.k==='ball'?'This clip is '+A.fps+' fps, so numbers will be rough; 240 fps works best. ':'')+s.h);
     else this.hint('Done. Change the club or loft to update the spin and carry estimates, or Start over to measure again.');
+    if(P.fit&&!s&&!this.edgeMode)this.hint('Measured automatically'+(P.clubFit?' (ball and clubhead)':'')+'. Change the club or loft to update the spin and carry estimates, or Start over to measure by hand.');
     if(P.fit&&s&&s.club&&!this.edgeMode)this.hint('Ball measured automatically from '+P.track.length+' frames of flight. For club speed, '+s.h.charAt(0).toLowerCase()+s.h.slice(1)+' Or tap Skip clubhead.');
     $('#mskip').hidden=!!this.skipClub||!(P.b2);
     $('#mcopy').disabled=!this.res;
@@ -703,6 +837,7 @@ const M={
     const ray=(p,q,col)=>{const dx=X(q)-X(p),dy=Y(q)-Y(p),n=Math.hypot(dx,dy)||1,L=Math.max(n,R.w*0.25);g.strokeStyle=col;g.setLineDash([6,5]);g.beginPath();g.moveTo(X(p),Y(p));g.lineTo(X(p)+dx/n*L,Y(p)+dy/n*L);g.stroke();g.setLineDash([])};
     if(P.b1&&P.b2)ray(P.b1,P.b2,'#4de1ff');
     if(P.c1&&P.c2)ray(P.c1,P.c2,'#ff8a4d');
+    if(P.cpts)for(const p of P.cpts)dot(p,'#ff8a4d');
     if(P.track)for(const p of P.track)dot(p,'#4de1ff');
     for(const k of['b1','b2'])if(P[k])dot(P[k],'#4de1ff');
     for(const k of['c1','c2'])if(P[k])dot(P[k],'#ff8a4d');
@@ -749,13 +884,60 @@ M.render();
 if(APP){
   const P=new URLSearchParams(location.search);
   document.body.classList.add('appmode');
-  const MODE=P.get('mode'),CLUB=P.get('club');
+  const MODE=P.get('mode'),CLUB=P.get('club'),VIEW=P.get('view');
+  if(P.get('na')==='1')A.noAudio=true;
+  window.__want=(P.get('a')?1:0)+(P.get('b')?1:0);
   if(MODE==='analysis')$('#mbtn').hidden=true;
   if(MODE==='lm'){
     $('#auto').classList.remove('primary');$('#mbtn').classList.add('primary');
     {const b=document.querySelector('[data-r="0.125"]');if(b)b.click();}
-    window.__afterSync=async()=>{if(CLUB&&!M.res){M.setClub(CLUB,P.get('loft'));M.compute();M.render()}if(!M.on)M.toggle(true);if(!M.res)await M.autoMeasure()};
+    window.__afterSync=async()=>{if(CLUB&&!M.res){M.setClub(CLUB,P.get('loft'));M.compute();M.render()}if(VIEW!=='results'&&!M.on)M.toggle(true);
+      if(!M.res){const ok=await M.autoMeasure();if(!ok&&VIEW==='results'){const e=$('#lmrMsg');if(e)e.textContent="Couldn't read this shot automatically. Tap Show video to measure it by hand."}}
+      if(window.renderLmr)renderLmr()};
   }
+
+  if(VIEW==='results'){
+    document.body.classList.add('results');
+    const sec=document.createElement('section');sec.id='lmr';sec.setAttribute('aria-label','Shot results');
+    sec.innerHTML='<div class="lmr-top"><h1>Shot results</h1><select id="lmrClub" aria-label="Club"></select></div>'
+      +'<p id="lmrMsg" role="status">Reading the shot…</p><div id="lmrTiles" class="lmr-tiles"></div><p id="lmrNote" class="lmr-note"></p>'
+      +'<div class="lmr-btns"><button id="lmrNext" class="primary">Next shot</button><button id="lmrVideo">Show video</button></div>';
+    document.body.appendChild(sec);
+    const back=document.createElement('button');back.id='lmrBack';back.className='primary';back.textContent='Results';document.body.appendChild(back);
+    const sel=$('#lmrClub');
+    sel.innerHTML=BAG.map(()=>'<option></option>').join('');
+    [...sel.options].forEach((o,i)=>{o.value=BAG[i].name;o.textContent=BAG[i].name+(BAG[i].loft?' ('+BAG[i].loft+'°)':'')});
+    sel.addEventListener('change',()=>{M.setClub(sel.value);M.compute();M.render();M.save()});
+    $('#lmrNext').onclick=()=>{try{if(window.SwingSyncApp&&SwingSyncApp.close){SwingSyncApp.close();return}}catch(e){}history.back()};
+    $('#lmrVideo').onclick=()=>{document.body.classList.remove('results');document.body.classList.add('lmvideo');C.forEach(resize);if(!M.on)M.toggle(true)};
+    back.onclick=()=>{document.body.classList.add('results');document.body.classList.remove('lmvideo');renderLmr()};
+    window.__lmrDone=false;
+    const f=(v,d)=>v==null||!isFinite(v)?'—':v.toFixed(d);
+    window.renderLmr=()=>{
+      const r=M.res;
+      if(![...sel.options].some(o=>o.value===M.club)){const o=document.createElement('option');o.value=o.textContent=M.club;sel.appendChild(o)}
+      sel.value=M.club;
+      if(!r){$('#lmrTiles').innerHTML='';return}
+      window.__lmrDone=true;
+      const tiles=[
+        ['Ball speed',f(r.ballMph,0),'mph','measured',0,1],
+        ['Club speed',f(r.clubMph,0),'mph',r.clubMph==null?'couldn\'t read the clubhead':r.smash>1.52?'measured · may read a little low':'measured · ±5 mph',0,1],
+        ['Carry',f(r.carry,0),'yd','estimate',1,0],
+        ['Launch angle',f(r.launch,1),'°','measured',0,0],
+        ['Smash factor',f(r.smash,2),'','ball ÷ club speed',0,0],
+        ['Spin',r.spin==null?'—':(Math.round(r.spin/50)*50).toLocaleString(),'rpm',r.spinSrc==='loft'?'estimate from loft':'estimate · tour average',1,0],
+        ['Peak height',f(r.apex,0),'yd','estimate',1,0],
+        ['Attack angle',r.attack==null?'—':(r.attack>0?'+':'')+r.attack.toFixed(1),'°',r.attack==null?'needs the clubhead':'approximate · '+(r.attack>=0?'hitting up':'hitting down'),0,0],
+      ];
+      $('#lmrTiles').innerHTML=tiles.map(([k,n,u,q,e,big])=>'<div class="lt'+(e?' est':'')+'"><span class="k">'+k+'</span><span class="n">'+n+(n!=='—'&&u?'<small>'+u+'</small>':'')+'</span><span class="q">'+q+'</span></div>').join('');
+      const warn=r.ballMph>230||r.ballMph<10||(r.smash&&(r.smash<0.9||r.smash>1.65));
+      $('#lmrMsg').textContent=warn?'These numbers look unusual. Tap Show video to check the measurement.':(M.pts&&M.pts.fit?'Measured automatically.':'Measured by hand.');
+      $('#lmrNote').textContent='Ball speed, club speed and launch angle are measured from the face-on camera ('+A.fps+' fps). Spin, carry and peak height are estimates worked out from those and the club\'s loft. Left/right direction, face angle and curve can\'t be seen from these camera angles yet.';
+    };
+    const r0=M.render.bind(M);M.render=function(){r0();renderLmr()};
+    const h0=M.hint.bind(M);M.hint=function(t,w){h0(t,w);if(!window.__lmrDone||!M.res){const e=$('#lmrMsg');if(e)e.textContent=t}};
+  }
+
   for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
   try{const saved=window.SwingSyncApp&&window.SwingSyncApp.loadResult();if(saved)M.restore=JSON.parse(saved)}catch(e){}
   (async()=>{

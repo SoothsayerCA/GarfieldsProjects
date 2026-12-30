@@ -664,10 +664,23 @@ class CaptureActivity : AppCompatActivity() {
         if (!isRecording) setStatus("Cancelled.")
     }
 
+    private val autoOpened = HashSet<String>()
+
     private fun clipsReady(name: String) {
         if (!isMain) return
         val dir = Sessions.dir(this, name)
         val a = File(dir, "a.mp4").exists()
+        // Launch monitor: the numbers come from this phone's clip, so show them straight away.
+        if (isLaunch && a) {
+            watchBtn?.visibility = View.VISIBLE
+            watchBtn?.text = "Show results again"
+            setStatus("Saved ✓  Showing the results… Tap Record for the next shot.")
+            if (autoOpened.add(name)) {
+                log("Opening results for $name")
+                startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_SESSION, name))
+            }
+            return
+        }
         val b = File(dir, "b.mp4").exists()
         val expectB = Sessions.readMeta(dir).optBoolean("expectB", false)
         when {
