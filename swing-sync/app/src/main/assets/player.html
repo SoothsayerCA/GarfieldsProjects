@@ -322,74 +322,178 @@ $('#fs').onclick=()=>{
 
 $('#auto').onclick=()=>autoSync();
 
-// Fully automatic impact sync: sound where a clip has it, otherwise the frame where the ball leaves its spot.
+// Fully automatic impact sync.
+// 1) Rough time: the impact sound (any clip with sound), carried to the other clip by the phones' clocks;
+//    with no sound, the moment of most movement. 2) Exact time in every clip: the frame where the ball leaves
+//    the tee (sound reaches the microphone later than the picture, so it is only used to know where to look).
 let syncing=false;
 async function autoSync(){
   const L=live();if(!L.length||syncing)return;
   syncing=true;pause();$('#auto').disabled=true;msg('Finding impact…');
-  const found={},how={};
-  for(const c of L){try{found[c.k]=await impactOf(c.file);how[c.k]='sound'}catch(e){}}
+  const est={},how={},dbg={};
+  const order=[...L].sort((a,b)=>(a===B?-1:0)-(b===B?-1:0));
+  let src=null;
+  for(const c of order){try{const t=await impactOf(c.file);est[c.k]=t;src=c;dbg['sound'+c.k]=t;break}catch(e){}}
   for(const c of L){
-    if(found[c.k]!=null)continue;
-    msg('Finding impact in '+c.name+' from the ball…');
-    const other=L.find(o=>o!==c&&found[o.k]!=null);
-    const tries=[];
-    if(other&&c.set&&other.set){const est=c.impact+(found[other.k]-other.impact);tries.push([est-0.3,est+0.3])}
-    tries.push([0,c.v.duration]);
-    for(const[t0,t1]of tries){
-      try{const t=await impactVisual(c,Math.max(0,t0),Math.min(c.v.duration-0.02,t1));if(t!=null){found[c.k]=t;how[c.k]='ball';break}}catch(e){}
-    }
+    if(est[c.k]!=null)continue;
+    if(src&&c.set&&src.set)est[c.k]=c.impact+(est[src.k]-src.impact);
   }
+  for(const c of L){if(est[c.k]==null){msg('Finding the swing in '+c.name+'…');est[c.k]=await motionPeak(c);dbg['motion'+c.k]=est[c.k]}}
+  const found={};
+  for(const c of L){
+    msg('Finding impact in '+c.name+'…');
+    let r=null;
+    for(const w of[0.45,0.9]){
+      try{r=await ballLeaves(c,Math.max(0,est[c.k]-w),Math.min(c.v.duration-0.05,est[c.k]+w))}catch(e){r=null}
+      if(r)break;
+    }
+    if(r){found[c.k]=r.t;how[c.k]='ball';c.ballInfo=r}
+    else if(c===src){found[c.k]=est[c.k];how[c.k]='sound'}
+    dbg[c.k]=r?{t:r.t,ball:r.ball}:null;
+  }
+  window.__dbg=dbg;
   const miss=[];
   for(const c of L){if(found[c.k]!=null){c.impact=found[c.k];c.set=true}else miss.push(c.name)}
   syncing=false;S.t=0;seekAll(0);
   msg(miss.length?"Couldn't find impact automatically in "+miss.join(' and ')+'. Step that clip to the moment the club meets the ball and tap Set impact here.'
-    :'Lined up at impact automatically ('+L.map(c=>(c===A?'face-on':'down-the-line')+': '+(how[c.k]==='sound'?'impact sound':'ball leaving')).join(', ')+'). Nudge ±1 frame and Set impact here if a clip looks off.');
+    :'Lined up at impact automatically ('+L.map(c=>(c===A?'face-on':'down-the-line')+': '+(how[c.k]==='sound'?'impact sound':'ball leaving the tee')).join(', ')+'). Nudge ±1 frame and Set impact here if a clip looks off.');
   ui();
-  const after=window.__afterSync;window.__afterSync=null;if(after)after();
+  const after=window.__afterSync;window.__afterSync=null;if(after)await after();
 }
 
-function seekTo(c,t){return new Promise(res=>{let done=false;const fin=()=>{if(done)return;done=true;c.v.removeEventListener('seeked',fin);requestAnimationFrame(()=>res())};c.v.addEventListener('seeked',fin);c.v.currentTime=t;setTimeout(fin,1000)})}
+// Resolves once the frame at time t is on screen. Ignores a 'seeked' left over from an earlier seek.
+function seekTo(c,t){return new Promise(res=>{let done=false;
+  const fin=()=>{if(done)return;done=true;clearTimeout(to);c.v.removeEventListener('seeked',on);requestAnimationFrame(()=>requestAnimationFrame(()=>res()))};
+  const on=()=>{if(!c.v.seeking&&Math.abs(c.v.currentTime-t)<2e-3)fin()};
+  c.v.addEventListener('seeked',on);c.v.currentTime=t;const to=setTimeout(fin,1500)})}
 function grab(c,x,y,w,h){
   const cv=grab.cv||(grab.cv=document.createElement('canvas'));cv.width=w;cv.height=h;
-  const g=cv.getContext('2d',{willReadFrequently:true});g.drawImage(c.v,x,y,w,h,0,0,w,h);return g.getImageData(0,0,w,h).data;
+  const g=cv.getContext('2d',{willReadFrequently:true});g.clearRect(0,0,w,h);g.drawImage(c.v,x,y,w,h,0,0,w,h);return g.getImageData(0,0,w,h).data;
 }
-// Find the golf ball in the current frame: the brightest round blob of a plausible size.
-function findBallAuto(c){
-  const vw=c.v.videoWidth,vh=c.v.videoHeight,sc=Math.min(1,1920/Math.max(vw,vh)),W=Math.round(vw*sc),H=Math.round(vh*sc);
-  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d',{willReadFrequently:true});g.drawImage(c.v,0,0,W,H);
-  const D=g.getImageData(0,0,W,H).data,N=W*H,bright=new Uint8Array(N);
-  for(let i=0,j=0;i<N;i++,j+=4){const r=D[j],gg=D[j+1],b=D[j+2],mx=Math.max(r,gg,b),mn=Math.min(r,gg,b);if(0.299*r+0.587*gg+0.114*b>=160&&mx-mn<=70)bright[i]=1}
-  const seen=new Uint8Array(N),maxD=Math.max(W,H)*0.06,maxA=Math.PI*maxD*maxD/4*1.5;let best=null;
+function pixDiff(a,b){let s=0;for(let i=0;i<a.length;i+=4)s+=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2]);return s/(a.length/4)/3}
+// A golf ball's pixels: bright white/grey, or a yellow/orange ball.
+function ballish(r,g,b){const l=0.299*r+0.587*g+0.114*b,mx=Math.max(r,g,b),mn=Math.min(r,g,b);return (mx-mn<=60&&l>=165)?1:(r>=150&&g>=110&&b<=g-60&&l>=120)?2:0}
+// Round, ball-coloured blobs of a plausible size in the frame on screen (video pixels).
+function ballCandidates(c){
+  const vw=c.v.videoWidth,vh=c.v.videoHeight,sc=Math.min(1,960/Math.max(vw,vh)),W=Math.round(vw*sc),H=Math.round(vh*sc);
+  const cv=ballCandidates.cv||(ballCandidates.cv=document.createElement('canvas'));cv.width=W;cv.height=H;
+  const g=cv.getContext('2d',{willReadFrequently:true});g.drawImage(c.v,0,0,W,H);
+  const D=g.getImageData(0,0,W,H).data,N=W*H,m=new Uint8Array(N);
+  for(let i=0,j=0;i<N;i++,j+=4)m[i]=ballish(D[j],D[j+1],D[j+2]);
+  const seen=new Uint8Array(N),maxD=Math.max(W,H)*0.08,maxA=Math.PI*maxD*maxD/4*1.6,out=[];
   for(let i=0;i<N;i++){
-    if(!bright[i]||seen[i])continue;
-    const q=[i];seen[i]=1;let n=0,sx=0,sy=0,x0=W,x1=0,y0=H,y1=0;
+    if(!m[i]||seen[i])continue;
+    const q=[i],cls=m[i];seen[i]=1;let n=0,sx=0,sy=0,x0=W,x1=0,y0=H,y1=0;
     while(q.length){const p=q.pop(),px=p%W,py=(p/W)|0;n++;sx+=px;sy+=py;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
-      if(px>0&&bright[p-1]&&!seen[p-1]){seen[p-1]=1;q.push(p-1)}if(px<W-1&&bright[p+1]&&!seen[p+1]){seen[p+1]=1;q.push(p+1)}
-      if(py>0&&bright[p-W]&&!seen[p-W]){seen[p-W]=1;q.push(p-W)}if(py<H-1&&bright[p+W]&&!seen[p+W]){seen[p+W]=1;q.push(p+W)}}
+      if(px>0&&m[p-1]===cls&&!seen[p-1]){seen[p-1]=1;q.push(p-1)}if(px<W-1&&m[p+1]===cls&&!seen[p+1]){seen[p+1]=1;q.push(p+1)}
+      if(py>0&&m[p-W]===cls&&!seen[p-W]){seen[p-W]=1;q.push(p-W)}if(py<H-1&&m[p+W]===cls&&!seen[p+W]){seen[p+W]=1;q.push(p+W)}}
     if(n>maxA)continue;
-    const w=x1-x0+1,h=y1-y0+1,d=2*Math.sqrt(n/Math.PI),asp=w/h,fill=n/(w*h);
-    if(d<5||d>maxD||asp<0.7||asp>1.43||fill<0.6)continue;
-    const score=fill-Math.abs(asp-1)*0.5+(sy/n/H)*0.3;
-    if(!best||score>best.score)best={score,cx:sx/n/sc,cy:sy/n/sc,d:d/sc};
+    const w=x1-x0+1,h=y1-y0+1,d=Math.max(w,2*Math.sqrt(n/Math.PI)),asp=w/h,fill=n/(w*h);
+    if(w<4||d>maxD||asp<0.6||asp>1.7||fill<0.5)continue;
+    out.push({cx:(x0+x1+1)/2/sc,cy:sy/n/sc,d:d/sc,score:fill-Math.abs(Math.log(asp))*0.5});
   }
-  return best;
+  return out;
 }
-// First frame in [t0,t1] where the area around the ball changes and stays changed (club arrives, ball leaves).
-async function impactVisual(c,t0,t1){
+// Measure the ball's width precisely at full resolution: a pixel is "ball" when its colour is closer to the
+// ball's centre colour than to the surroundings; the widest row is the ball's diameter (the tee below is narrower).
+function measureBall(c,b){
+  const s=Math.round(b.d*2.4),x0=Math.round(b.cx-s/2),y0=Math.round(b.cy-s/2),D=grab(c,x0,y0,s,s),h=s/2,r=b.d/2;
+  let cr=0,cg=0,cb=0,cn=0,br=0,bg=0,bb=0,bn=0;
+  for(let y=0;y<s;y++)for(let x=0;x<s;x++){const dd=Math.hypot(x-h,y-h),j=(y*s+x)*4;
+    if(dd<r*0.45){cr+=D[j];cg+=D[j+1];cb+=D[j+2];cn++}else if(dd>r*1.6&&dd<r*2.3){br+=D[j];bg+=D[j+1];bb+=D[j+2];bn++}}
+  if(!cn||!bn)return b;
+  cr/=cn;cg/=cn;cb/=cn;br/=bn;bg/=bn;bb/=bn;
+  const isB=j=>{const a=(D[j]-cr)**2+(D[j+1]-cg)**2+(D[j+2]-cb)**2,o=(D[j]-br)**2+(D[j+1]-bg)**2+(D[j+2]-bb)**2;return a<o};
+  let best=0,by=h;
+  for(let y=Math.round(h-r*1.3);y<=Math.round(h+r*1.3);y++){if(y<0||y>=s)continue;
+    let x=Math.round(h);if(!isB((y*s+x)*4))continue;let a=x,e=x;while(a>0&&isB((y*s+a-1)*4))a--;while(e<s-1&&isB((y*s+e+1)*4))e++;
+    const w=e-a+1;if(w>best){best=w;by=y}}
+  if(best<b.d*0.6||best>b.d*1.6)return b;
+  return{cx:b.cx,cy:y0+by,d:best,color:[cr,cg,cb]};
+}
+// Moment of most movement in the clip (used only when no clip has sound): a rough place to look for impact.
+async function motionPeak(c){
+  const W=96,H=54,cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d',{willReadFrequently:true});
+  let prev=null,best=0,bt=c.v.duration/2;
+  for(let t=0.05;t<c.v.duration-0.05;t+=0.1){
+    await seekTo(c,t);g.drawImage(c.v,0,0,W,H);const d=g.getImageData(0,0,W,H).data;
+    if(prev){const v=pixDiff(prev,d);if(v>best){best=v;bt=t-0.05}}prev=d;
+  }
+  return bt;
+}
+// Find the ball (a round ball-coloured blob that is gone later on) and the first frame in [t0,t1] where it has left.
+async function ballLeaves(c,t0,t1){
   const dt=1/c.fps;
   await seekTo(c,t0+dt/2);
-  const ball=findBallAuto(c);if(!ball)return null;
-  const s=Math.max(8,Math.round(ball.d*2)),bx=Math.round(Math.max(0,Math.min(c.v.videoWidth-s,ball.cx-s/2))),by=Math.round(Math.max(0,Math.min(c.v.videoHeight-s,ball.cy-s/2)));
-  const ref=grab(c,bx,by,s,s);
-  const diff=async t=>{await seekTo(c,t+dt/2);const d=grab(c,bx,by,s,s);let sum=0;for(let i=0;i<d.length;i+=4)sum+=Math.abs(d[i]-ref[i])+Math.abs(d[i+1]-ref[i+1])+Math.abs(d[i+2]-ref[i+2]);return sum/(d.length/4)/3};
-  const THR=12,stepN=4;
-  for(let f=Math.ceil(t0/dt)+stepN;f*dt<=t1;f+=stepN){
-    if(await diff(f*dt)<=THR)continue;
-    let hit=f;for(let g=f-stepN+1;g<f;g++){if(await diff(g*dt)>THR){hit=g;break}}
-    if(await diff((hit+3)*dt)>THR&&await diff((hit+8)*dt)>THR)return (hit+0.25)*dt;
+  const ringOf=b=>{const R=Math.round(b.d*1.6);return{x:Math.round(b.cx-R),y:Math.round(b.cy-R),s:2*R}};
+  const vw=c.v.videoWidth,vh=c.v.videoHeight;
+  const cands=ballCandidates(c).filter(b=>b.cx>b.d&&b.cy>b.d&&b.cx<vw-b.d&&b.cy<vh-b.d).map(b=>{const s=Math.max(6,Math.round(b.d)),x=Math.round(b.cx-s/2),y=Math.round(b.cy-s/2),r=ringOf(b);return{b,s,x,y,ref:grab(c,x,y,s,s),r,rref:grab(c,r.x,r.y,r.s,r.s)}});
+  if(!cands.length)return null;
+  // A ball sits still before impact and its empty spot stays still afterwards; legs, clubs and trees keep moving.
+  await seekTo(c,t0+0.08);for(const k of cands)k.pre=pixDiff(k.ref,grab(c,k.x,k.y,k.s,k.s));
+  await seekTo(c,t1-0.08-dt/2);for(const k of cands)k.post=grab(c,k.x,k.y,k.s,k.s);
+  await seekTo(c,t1-dt/2);
+  // Change in the band around the ball (outside 1.1 ball widths), compared with the change on the ball itself.
+  const band=(a,b,s,inner)=>{let sum=0,n=0;const h=s/2;for(let y=0;y<s;y++)for(let x=0;x<s;x++){if(Math.hypot(x-h,y-h)<inner)continue;const j=(y*s+x)*4;sum+=Math.abs(a[j]-b[j])+Math.abs(a[j+1]-b[j+1])+Math.abs(a[j+2]-b[j+2]);n++}return n?sum/n/3:0};
+  let pick=null;
+  for(const k of cands){const now=grab(c,k.x,k.y,k.s,k.s);k.end=pixDiff(k.ref,now);k.post=pixDiff(k.post,now);k.ring=band(k.rref,grab(c,k.r.x,k.r.y,k.r.s,k.r.s),k.r.s,k.b.d*1.1);
+    const still=Math.max(k.pre,k.post);
+    k.val=k.end-2*k.ring-2*still+k.b.score*10;
+    if(k.end>=25&&k.ring<k.end*0.4&&still<k.end*0.3&&(!pick||k.val>pick.val))pick=k}
+  if(!pick)return null;
+  const thr=Math.max(10,pick.end*0.45);
+  const diff=async f=>{await seekTo(c,f*dt+dt/2);return pixDiff(pick.ref,grab(c,pick.x,pick.y,pick.s,pick.s))};
+  const step=Math.max(1,Math.round(c.fps/60)),f0=Math.ceil(t0/dt),f1=Math.floor(t1/dt);
+  for(let f=f0+step;f<=f1;f+=step){
+    if(await diff(f)<=thr)continue;
+    let hit=f;for(let g=f-step+1;g<f;g++){if(await diff(g)>thr){hit=g;break}}
+    const k=Math.max(2,step);
+    if(await diff(hit+k)>thr&&await diff(hit+2*k+2)>thr){
+      await seekTo(c,(hit-3)*dt+dt/2);
+      const ball=measureBall(c,pick.b);
+      return{t:(hit-0.5)*dt,hit,ball};
+    }
   }
   return null;
+}
+// Follow the ball for the frames after impact on the face-on clip and fit a straight line through its positions.
+async function trackBall(c,info){
+  const dt=1/c.fps,b=info.ball,vw=c.v.videoWidth,vh=c.v.videoHeight;
+  if(!b||!b.color)return null;
+  await seekTo(c,(info.hit-3)*dt+dt/2);const ref=grab(c,0,0,vw,vh);
+  const col=b.color,area=Math.PI*b.d*b.d/4,pts=[];let miss=0;
+  for(let k=0;k<=14&&pts.length<10&&miss<3;k++){
+    const t=(info.hit+k)*dt;await seekTo(c,t+dt/2);const D=grab(c,0,0,vw,vh);
+    // Search below the tee line (balls fly up) and across the frame, a step of 2 px for speed.
+    const yTop=0,yBot=Math.min(vh-1,Math.round(b.cy+b.d)),W=vw;
+    const mark=new Map();
+    for(let y=yTop;y<=yBot;y+=2)for(let x=0;x<W;x+=2){const j=(y*W+x)*4;
+      if(Math.abs(D[j]-ref[j])+Math.abs(D[j+1]-ref[j+1])+Math.abs(D[j+2]-ref[j+2])<75)continue;
+      if((D[j]-col[0])**2+(D[j+1]-col[1])**2+(D[j+2]-col[2])**2>75*75)continue;
+      mark.set((y>>1)*(W>>1)+(x>>1),1)}
+    // Group marked cells into blobs.
+    const W2=W>>1,seen=new Set(),blobs=[];
+    for(const key of mark.keys()){if(seen.has(key))continue;const q=[key];seen.add(key);let n=0,sx=0,sy=0,y0=1e9,y1=-1;
+      while(q.length){const p=q.pop(),px=p%W2,py=(p/W2)|0;n++;sx+=px;sy+=py;if(py<y0)y0=py;if(py>y1)y1=py;
+        for(const nb of[p-1,p+1,p-W2,p+W2,p-W2-1,p-W2+1,p+W2-1,p+W2+1])if(mark.has(nb)&&!seen.has(nb)){seen.add(nb);q.push(nb)}}
+      const a=n*4,h=(y1-y0+1)*2;
+      if(a<area*0.25||a>area*5||h<b.d*0.4||h>b.d*2)continue;
+      blobs.push({x:sx/n*2+1,y:sy/n*2+1,a})}
+    const away=blobs.filter(o=>Math.hypot(o.x-b.cx,o.y-b.cy)>b.d*1.2);
+    let use=null;
+    if(pts.length>=2){const p=pts[pts.length-1],q=pts[pts.length-2],ex=p.x+(p.x-q.x)*(t-p.t)/(p.t-q.t),ey=p.y+(p.y-q.y)*(t-p.t)/(p.t-q.t),tol=Math.max(b.d*1.5,Math.hypot(p.x-q.x,p.y-q.y)*0.35);
+      for(const o of away){const e=Math.hypot(o.x-ex,o.y-ey);if(e<tol&&(!use||e<use.e))use={...o,e}}}
+    else for(const o of away){const dd=Math.hypot(o.x-b.cx,o.y-b.cy);if(!use||dd>use.dd)use={...o,dd}}
+    if(use){pts.push({x:use.x,y:use.y,t});miss=0}else if(pts.length)miss++;
+  }
+  if(pts.length<3)return null;
+  // Least-squares line through the positions against time.
+  const n=pts.length,mt=pts.reduce((s,p)=>s+p.t,0)/n,mx=pts.reduce((s,p)=>s+p.x,0)/n,my=pts.reduce((s,p)=>s+p.y,0)/n;
+  let stt=0,stx=0,sty=0;for(const p of pts){stt+=(p.t-mt)**2;stx+=(p.t-mt)*(p.x-mx);sty+=(p.t-mt)*(p.y-my)}
+  const vx=stx/stt,vy=sty/stt;
+  let res=0;for(const p of pts){res=Math.max(res,Math.hypot(p.x-(mx+vx*(p.t-mt)),p.y-(my+vy*(p.t-mt))))}
+  if(res>b.d*1.5)return null;
+  return{pts,vx,vy,res};
 }
 
 async function impactOf(f){
@@ -488,6 +592,19 @@ const M={
     {k:'c2',t:'Clubhead, next frame',h:'Step forward 1 frame (still before impact) and tap the clubhead again.',club:true},
   ],
   cur(){return this.STEPS.find(s=>!this.pts[s.k]&&!(s.club&&this.skipClub))},
+  // Ball speed and launch angle without tapping: the ball found during auto-sync is followed frame by frame.
+  async autoMeasure(){
+    const info=A.ballInfo;if(!ok(A)||!info||!info.ball||!info.ball.color)return false;
+    this.hint('Measuring the ball automatically…');
+    let tr=null;try{tr=await trackBall(A,info)}catch(e){tr=null}
+    window.__track=tr;
+    if(!tr){this.render();this.hint("Couldn't follow the ball automatically, so measure by hand: "+this.STEPS[0].h,1);return false}
+    const b=info.ball,dt=1/A.fps;
+    this.pts={ball:{x:b.cx,y:b.cy,t:(info.hit-3)*dt,d:b.d},b1:tr.pts[0],b2:tr.pts[tr.pts.length-1],track:tr.pts,fit:{vx:tr.vx,vy:tr.vy}};
+    this.skipClub=false;this.compute();this.render();this.save();
+    seekAll(tr.pts[Math.min(2,tr.pts.length-1)].t-A.impact);paint(A);
+    return true;
+  },
   onClipA(){$('#mbtn').disabled=!ok(A);if(this.restore){const r=this.restore;this.restore=null;this.load(r)}this.render()},
   toggle(force){
     this.on=force==null?!this.on:force;
@@ -532,7 +649,9 @@ const M={
     const P=this.pts,b=P.ball;this.res=null;if(!b||!P.b1||!P.b2)return;
     const pxIn=b.d/BALL_IN;
     const seg=(p,q)=>{const dt=q.t-p.t;return{mph:Math.hypot(q.x-p.x,q.y-p.y)/pxIn/dt*MPH,deg:Math.atan2(-(q.y-p.y),Math.abs(q.x-p.x))*180/Math.PI,dt}};
-    const ball=seg(P.b1,P.b2);
+    let ball=seg(P.b1,P.b2);
+    // Automatic measurement: a straight-line fit through every tracked ball position.
+    if(P.fit&&isFinite(P.fit.vx)){const v=Math.hypot(P.fit.vx,P.fit.vy);ball={mph:v/pxIn*MPH,deg:Math.atan2(-P.fit.vy,Math.abs(P.fit.vx))*180/Math.PI}}
     const club=P.c1&&P.c2?seg(P.c1,P.c2):null;
     const tour=SPIN.find(s=>s[0]===this.club);
     const hasLoft=this.loft!=null&&isFinite(this.loft)&&this.loft>0;
@@ -550,6 +669,7 @@ const M={
     else if(this.edgeMode){}
     else if(s)this.hint((A.fps<120&&s.k==='ball'?'This clip is '+A.fps+' fps, so numbers will be rough; 240 fps works best. ':'')+s.h);
     else this.hint('Done. Change the club or loft to update the spin and carry estimates, or Start over to measure again.');
+    if(P.fit&&s&&s.club&&!this.edgeMode)this.hint('Ball measured automatically from '+P.track.length+' frames of flight. For club speed, '+s.h.charAt(0).toLowerCase()+s.h.slice(1)+' Or tap Skip clubhead.');
     $('#mskip').hidden=!!this.skipClub||!(P.b2);
     $('#mcopy').disabled=!this.res;
     const r=this.res,f=(v,d)=>v==null||!isFinite(v)?'—':v.toFixed(d);
@@ -583,6 +703,7 @@ const M={
     const ray=(p,q,col)=>{const dx=X(q)-X(p),dy=Y(q)-Y(p),n=Math.hypot(dx,dy)||1,L=Math.max(n,R.w*0.25);g.strokeStyle=col;g.setLineDash([6,5]);g.beginPath();g.moveTo(X(p),Y(p));g.lineTo(X(p)+dx/n*L,Y(p)+dy/n*L);g.stroke();g.setLineDash([])};
     if(P.b1&&P.b2)ray(P.b1,P.b2,'#4de1ff');
     if(P.c1&&P.c2)ray(P.c1,P.c2,'#ff8a4d');
+    if(P.track)for(const p of P.track)dot(p,'#4de1ff');
     for(const k of['b1','b2'])if(P[k])dot(P[k],'#4de1ff');
     for(const k of['c1','c2'])if(P[k])dot(P[k],'#ff8a4d');
     for(const p of this.edge)dot(p,'#fff');
@@ -633,7 +754,7 @@ if(APP){
   if(MODE==='lm'){
     $('#auto').classList.remove('primary');$('#mbtn').classList.add('primary');
     {const b=document.querySelector('[data-r="0.125"]');if(b)b.click();}
-    window.__afterSync=()=>{if(CLUB&&!M.res){M.setClub(CLUB,P.get('loft'));M.compute();M.render()}if(!M.on)M.toggle(true)};
+    window.__afterSync=async()=>{if(CLUB&&!M.res){M.setClub(CLUB,P.get('loft'));M.compute();M.render()}if(!M.on)M.toggle(true);if(!M.res)await M.autoMeasure()};
   }
   for(const e of document.querySelectorAll('.empty span'))e.innerHTML='<b>Loading…</b>';
   try{const saved=window.SwingSyncApp&&window.SwingSyncApp.loadResult();if(saved)M.restore=JSON.parse(saved)}catch(e){}

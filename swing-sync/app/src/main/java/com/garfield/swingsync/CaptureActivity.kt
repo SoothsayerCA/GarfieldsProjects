@@ -7,6 +7,10 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.content.res.Configuration
 import android.widget.ScrollView
 import android.os.Handler
@@ -107,6 +111,26 @@ class CaptureActivity : AppCompatActivity() {
             setStatus(status.text.toString() + "\n⚠ The second camera didn't confirm it started. Check that phone's screen is on and showing the camera.")
         }
     }
+    // Spirit level: launch angle is measured against the picture's horizon, so the phone must be level.
+    private var levelView: TextView? = null
+    private var sensors: SensorManager? = null
+    private var lastLevelUi = 0L
+    private val levelListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastLevelUi < 200) return
+            lastLevelUi = now
+            val a = Math.toDegrees(Math.atan2(e.values[0].toDouble(), e.values[1].toDouble()))
+            val tilt = a - 90.0 * Math.round(a / 90.0)
+            val flat = Math.abs(e.values[2]) > 8.5f
+            levelView?.apply {
+                if (flat) { text = "Stand the phone up"; setBackgroundColor(Color.parseColor("#CCB35C00")) }
+                else if (Math.abs(tilt) < 1.0) { text = "Level ✓"; setBackgroundColor(Color.parseColor("#CC1B6A39")) }
+                else { text = "Tilt %.1f° · straighten".format(Math.abs(tilt)); setBackgroundColor(Color.parseColor("#CCB35C00")) }
+            }
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
     private fun log(m: String) = DebugLog.add(this, (if (isMain) "[main] " else "[second] ") + m)
     private var sessionLine: TextView? = null
     private lateinit var devices: LinearLayout
@@ -184,12 +208,19 @@ class CaptureActivity : AppCompatActivity() {
         super.onResume()
         orientationListener?.enable()
         if (voiceOn) listen()
+        sensors = sensors ?: getSystemService(SENSOR_SERVICE) as? SensorManager
+        sensors?.let { sm ->
+            (sm.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER))?.let {
+                sm.registerListener(levelListener, it, SensorManager.SENSOR_DELAY_UI)
+            }
+        }
     }
 
     override fun onPause() {
         super.onPause()
         orientationListener?.disable()
         try { recognizer?.cancel() } catch (_: Exception) {}
+        sensors?.unregisterListener(levelListener)
     }
 
     override fun onDestroy() {
@@ -222,6 +253,15 @@ class CaptureActivity : AppCompatActivity() {
             setBackgroundColor(Ui.PANEL)
         }
         previewHolder.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            val m = Ui.dp(this@CaptureActivity, 12)
+            setMargins(m, m * 3, m, m)
+        })
+
+        levelView = Ui.text(this, "", 13f, Color.WHITE, bold = true).apply {
+            val p = Ui.dp(this@CaptureActivity, 8)
+            setPadding(p, p / 2, p, p / 2)
+        }
+        previewHolder.addView(levelView, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             val m = Ui.dp(this@CaptureActivity, 12)
             setMargins(m, m * 3, m, m)
         })
