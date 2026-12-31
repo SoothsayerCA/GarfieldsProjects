@@ -292,6 +292,11 @@ class CaptureActivity : AppCompatActivity() {
             vb.textSize = 14f
             panel.addView(vb, Ui.gap(this, 8))
             voiceBtn = vb
+            val tips = Ui.button(this, "Setup tips", Color.parseColor("#2F4A3A")) {
+                startActivity(Intent(this, SetupGuideActivity::class.java).putExtra(SetupGuideActivity.EXTRA_MODE, mode))
+            }
+            tips.textSize = 14f
+            panel.addView(tips, Ui.gap(this, 8))
             val rb = Ui.button(this, "Record", Ui.RED) { onRecordTapped() }
             panel.addView(rb, Ui.gap(this, 10))
             recBtn = rb
@@ -299,6 +304,12 @@ class CaptureActivity : AppCompatActivity() {
             wb.visibility = View.GONE
             panel.addView(wb, Ui.gap(this, 8))
             watchBtn = wb
+        } else {
+            val tips = Ui.button(this, "Setup tips", Color.parseColor("#2F4A3A")) {
+                startActivity(Intent(this, SetupGuideActivity::class.java).putExtra(SetupGuideActivity.EXTRA_MODE, mode))
+            }
+            tips.textSize = 14f
+            panel.addView(tips, Ui.gap(this, 8))
         }
         panelScroll = ScrollView(this).apply { setBackgroundColor(Ui.PANEL); addView(panel) }
         root.addView(previewHolder)

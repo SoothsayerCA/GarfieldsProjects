@@ -93,6 +93,9 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, BagActivity::class.java))
         }
         col.addView(bagBtn, Ui.gap(this, 10))
+        col.addView(Ui.button(this, "Setup guide · where to put the phones", Color.parseColor("#2F4A3A")) {
+            startActivity(Intent(this, SetupGuideActivity::class.java).putExtra(SetupGuideActivity.EXTRA_MODE, mode))
+        }, Ui.gap(this, 10))
 
         col.addView(Ui.text(this, "1. On the phone you'll watch on:", 15f, Ui.INK, bold = true), Ui.gap(this, 24))
         col.addView(Ui.button(this, "Main camera (face-on)") { askThenStart(CaptureActivity.MAIN) }, Ui.gap(this, 8))
